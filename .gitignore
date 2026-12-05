@@ -1,4 +1,4 @@
-# Created by https://www.toptal.com/developers/gitignore/api/jetbrains+all,macos,csharp,dotnetcore
+﻿# Created by https://www.toptal.com/developers/gitignore/api/jetbrains+all,macos,csharp,dotnetcore
 # Edit at https://www.toptal.com/developers/gitignore?templates=jetbrains+all,macos,csharp,dotnetcore
 
 ### Csharp ###
@@ -536,6 +536,21 @@ Temporary Items
 *.icloud
 
 # End of https://www.toptal.com/developers/gitignore/api/jetbrains+all,macos,csharp,dotnetcore
+
+# Generated architecture graph and local .NET CLI cache
+/graphify-out/
+/.dotnet/
+
+# Local upload data and runtime logs
+/WebApi/temp/
+/WebApi/uploads/
+/WebApi/logs/
+/temp/
+/uploads/
+/logs/
+
+# Local Compose overrides
+/.env
 
 # Local uploader connection credentials
 /WebApi/appsettings.Local.json
