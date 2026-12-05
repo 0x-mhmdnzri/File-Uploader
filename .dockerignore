@@ -1,0 +1,7 @@
+﻿WebApi/appsettings.Local.json
+WebApi/bin
+WebApi/obj
+WebApi/logs
+WebApi/temp
+WebApi/uploads
+WebApi/*.db*

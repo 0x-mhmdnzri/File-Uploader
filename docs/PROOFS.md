@@ -1,5 +1,7 @@
 # P4.5 — Proof tests
 
+????? ???? Compose ?? MongoDB ? Redis ??????? ??????. [??????? MongoDB ? Redis](MONGODB-REDIS.md)
+
 Evidence that multi-instance coordination works without sticky LB.
 
 ## Quick matrix
@@ -31,7 +33,7 @@ BASE=http://localhost:5073 ./tools/proofs/http-proofs.sh
 
 ---
 
-## 3. Two-process proof (shared volume + Postgres)
+## 3. Two-process proof (shared volume + MongoDB + Redis)
 
 ```bash
 docker compose -f docker-compose.multi.yml up --build -d

@@ -28,14 +28,15 @@ public static class MultiInstanceStartupGuard
             return;
         }
 
-        logger.LogWarning("MultiInstance:Enabled=true — enforcing shared metadata + shared part-store policy");
+        logger.LogInformation("MultiInstance:Enabled=true — enforcing shared metadata + shared part-store policy");
 
         if (mi.RequirePostgres &&
+            !string.Equals(databaseProvider, "MongoDb", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(databaseProvider, "Postgres", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(databaseProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                "MultiInstance requires Database:Provider=Postgres (shared metadata). " +
+                "MultiInstance requires Database:Provider=MongoDb or Postgres (shared metadata). " +
                 "SQLite + in-memory cache cannot coordinate multiple API nodes (NG1).");
         }
 
@@ -62,8 +63,8 @@ public static class MultiInstanceStartupGuard
         var finalFull = Path.GetFullPath(storage.FinalPath);
 
         logger.LogInformation(
-            "MultiInstance policy OK: Postgres metadata, SharedPartStoreConfigured=true, Provider={Provider}, " +
+            "MultiInstance policy OK: {DatabaseProvider} metadata, SharedPartStoreConfigured=true, Provider={Provider}, " +
             "TempPath={TempPath}, FinalPath={FinalPath}, PartKey={{TempPath}}/{{uploadId}}/part/{{index}}",
-            storage.Provider, tempFull, finalFull);
+            databaseProvider, storage.Provider, tempFull, finalFull);
     }
 }

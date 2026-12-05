@@ -39,13 +39,24 @@ STATUS=$(curl -sf "$BASE_A/api/uploads/$UPLOAD_ID/status")
 RC=$(echo "$STATUS" | jq -r .receivedCount)
 if [[ "$RC" == "2" ]]; then ok "status receivedCount=2"; else bad "status receivedCount=$RC expected 2"; fi
 
-COMP=$(curl -sf -X POST "$BASE_A/api/uploads/$UPLOAD_ID/complete")
-PATH_OUT=$(echo "$COMP" | jq -r .path)
-if [[ -n "$PATH_OUT" && "$PATH_OUT" != "null" ]]; then ok "complete path=$PATH_OUT"; else bad "complete missing path: $COMP"; fi
+wait_for_completed() {
+  local id="$1" status
+  for ((attempt=0; attempt<80; attempt++)); do
+    status=$(curl -sf "$BASE_B/api/uploads/$id/status" | jq -r .status)
+    [[ "$status" == "Completed" ]] && return 0
+    [[ "$status" == "Failed" || "$status" == "Expired" ]] && break
+    sleep 0.25
+  done
+  echo "  last status=$status for $id"
+  return 1
+}
 
-ST2=$(curl -sf "$BASE_A/api/uploads/$UPLOAD_ID/status")
-ST_STATUS=$(echo "$ST2" | jq -r .status)
-if [[ "$ST_STATUS" == "Completed" ]]; then ok "status Completed"; else bad "status=$ST_STATUS"; fi
+curl -sf -X POST "$BASE_A/api/uploads/$UPLOAD_ID/complete" >/dev/null
+if wait_for_completed "$UPLOAD_ID"; then
+  ok "completed on A and visible on B"
+else
+  bad "completion did not reach B"
+fi
 
 echo "=== D10 Idempotent PUT ==="
 INIT2=$(curl -sf -X POST "$BASE_A/api/uploads/initiate" \
@@ -58,7 +69,7 @@ R1=$(curl -sf -X PUT "$BASE_A/api/uploads/$ID2/chunk/0" -H 'Content-Type: applic
 IDEMP=$(echo "$R1" | jq -r .idempotent)
 if [[ "$IDEMP" == "true" ]]; then ok "second PUT idempotent=true"; else bad "idempotent=$IDEMP body=$R1"; fi
 curl -sf -X POST "$BASE_A/api/uploads/$ID2/complete" >/dev/null
-ok "idempotent session completed"
+if wait_for_completed "$ID2"; then ok "idempotent session completed"; else bad "idempotent session did not complete"; fi
 
 echo "=== D17 Double complete (parallel against A and B) ==="
 INIT3=$(curl -sf -X POST "$BASE_A/api/uploads/initiate" \
@@ -68,37 +79,21 @@ INIT3=$(curl -sf -X POST "$BASE_A/api/uploads/initiate" \
 ID3=$(echo "$INIT3" | jq -r .uploadId)
 printf 'ZZZZ' | curl -sf -X PUT "$BASE_A/api/uploads/$ID3/chunk/0" -H 'Content-Type: application/octet-stream' --data-binary @- >/dev/null
 
-# Fire two completes; at least one must succeed with path; the other may 400 or also return completed path.
-TMPDIR=$(mktemp -d)
-curl -s -o "$TMPDIR/a.json" -w "%{http_code}" -X POST "$BASE_A/api/uploads/$ID3/complete" >"$TMPDIR/a.code" &
-curl -s -o "$TMPDIR/b.json" -w "%{http_code}" -X POST "$BASE_B/api/uploads/$ID3/complete" >"$TMPDIR/b.code" &
-wait
-CODE_A=$(cat "$TMPDIR/a.code")
-CODE_B=$(cat "$TMPDIR/b.code")
-echo "  complete A http=$CODE_A body=$(cat "$TMPDIR/a.json")"
-echo "  complete B http=$CODE_B body=$(cat "$TMPDIR/b.json")"
-
-ST3=$(curl -sf "$BASE_A/api/uploads/$ID3/status")
-ST3S=$(echo "$ST3" | jq -r .status)
-if [[ "$ST3S" == "Completed" ]]; then
-  ok "after double-complete status=Completed"
-elif [[ "$ST3S" == "Failed" ]]; then
-  bad "double-complete left Failed (unexpected for full parts)"
-else
-  # one request may still be Completing briefly
-  sleep 1
-  ST3=$(curl -sf "$BASE_A/api/uploads/$ID3/status")
-  ST3S=$(echo "$ST3" | jq -r .status)
-  if [[ "$ST3S" == "Completed" ]]; then ok "status Completed after brief wait"; else bad "status=$ST3S"; fi
-fi
-
-# Exactly one 200 with path, or one 200 and one 400 CAS conflict — both acceptable
-SUCCESS=0
-[[ "$CODE_A" == "200" ]] && SUCCESS=$((SUCCESS + 1))
-[[ "$CODE_B" == "200" ]] && SUCCESS=$((SUCCESS + 1))
-if [[ "$SUCCESS" -ge 1 ]]; then ok "at least one complete HTTP 200"; else bad "no successful complete"; fi
-
-rm -rf "$TMPDIR"
+# One request must acquire the complete lease. A concurrent caller can see 202 or 200.
+PROOF_TMP=$(mktemp -d)
+trap 'rm -rf "$PROOF_TMP"' EXIT
+curl -s -o "$PROOF_TMP/a.json" -w "%{http_code}" -X POST "$BASE_A/api/uploads/$ID3/complete" >"$PROOF_TMP/a.code" &
+PID_A=$!
+curl -s -o "$PROOF_TMP/b.json" -w "%{http_code}" -X POST "$BASE_B/api/uploads/$ID3/complete" >"$PROOF_TMP/b.code" &
+PID_B=$!
+wait "$PID_A" "$PID_B"
+CODE_A=$(cat "$PROOF_TMP/a.code")
+CODE_B=$(cat "$PROOF_TMP/b.code")
+case "$CODE_A:$CODE_B" in
+  202:202|202:200|200:202) ok "concurrent complete returned $CODE_A and $CODE_B" ;;
+  *) bad "unexpected complete responses $CODE_A and $CODE_B" ;;
+esac
+if wait_for_completed "$ID3"; then ok "parallel complete settled"; else bad "parallel complete did not settle"; fi
 
 echo "=== D14 Health readiness ==="
 LIVE=$(curl -sf "$BASE_A/health/live" | jq -r .status)

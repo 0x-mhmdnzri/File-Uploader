@@ -1,4 +1,4 @@
-using WebApi.Domain;
+﻿using WebApi.Domain;
 using WebApi.Repositories;
 using Xunit;
 
@@ -79,7 +79,7 @@ public class CasCoordinationTests
         var finishes = 0;
         await Parallel.ForEachAsync(Enumerable.Range(0, 16), async (i, ct) =>
         {
-            if (await repo.TryFinishCompleteAsync(s.Id, $"f{i}.bin", null, ct))
+            if (await repo.TryFinishCompleteAsync(s.Id, $"f{i}.bin", null, cancellationToken: ct))
                 Interlocked.Increment(ref finishes);
         });
 

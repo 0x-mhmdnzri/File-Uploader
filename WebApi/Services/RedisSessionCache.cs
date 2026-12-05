@@ -23,8 +23,8 @@ public sealed class RedisSessionCache : ISessionCache
 
     public RedisSessionCache(IConnectionMultiplexer mux, IOptions<RedisOptions> options)
     {
-        _db = mux.GetDatabase();
         var o = options.Value;
+        _db = mux.GetDatabase(o.Database);
         _prefix = o.KeyPrefix ?? "fu:";
         _ttl = TimeSpan.FromSeconds(Math.Max(5, o.SessionTtlSeconds));
     }
@@ -34,14 +34,14 @@ public sealed class RedisSessionCache : ISessionCache
     public bool TryGet(Guid uploadId, out UploadSession session)
     {
         session = null!;
-        var val = _db.StringGet(Key(uploadId));
-        if (val.IsNullOrEmpty) return false;
         try
         {
+            var val = _db.StringGet(Key(uploadId));
+            if (val.IsNullOrEmpty) return false;
             session = JsonSerializer.Deserialize<UploadSession>((string)val!, JsonOpts)!;
             return session is not null;
         }
-        catch
+        catch (Exception ex) when (ex is RedisException or JsonException)
         {
             return false;
         }
@@ -50,8 +50,13 @@ public sealed class RedisSessionCache : ISessionCache
     public void Set(UploadSession session)
     {
         var json = JsonSerializer.Serialize(session, JsonOpts);
-        _db.StringSet(Key(session.Id), json, _ttl);
+        try { _db.StringSet(Key(session.Id), json, _ttl); }
+        catch (RedisException) { }
     }
 
-    public void Remove(Guid uploadId) => _db.KeyDelete(Key(uploadId));
+    public void Remove(Guid uploadId)
+    {
+        try { _db.KeyDelete(Key(uploadId)); }
+        catch (RedisException) { }
+    }
 }

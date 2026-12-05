@@ -10,6 +10,8 @@ public class RedisOptions
     /// </summary>
     public string? ConnectionString { get; set; }
 
+    public int Database { get; set; } = -1;
+
     public string KeyPrefix { get; set; } = "fu:";
 
     /// <summary>TTL for session entries in Redis (seconds).</summary>

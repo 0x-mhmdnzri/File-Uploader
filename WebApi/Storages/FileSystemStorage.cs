@@ -50,6 +50,13 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         return Task.CompletedTask;
     }
 
+    public Task EnsureSessionDirectoriesAsync(Guid uploadId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(PartDir(uploadId));
+        return Task.CompletedTask;
+    }
+
     public async Task SaveChunkAsync(Guid uploadId, int chunkIndex, Stream data, CancellationToken ct = default)
     {
         await _diskGate.WaitAsync(ct).ConfigureAwait(false);

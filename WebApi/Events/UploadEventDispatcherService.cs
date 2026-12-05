@@ -23,9 +23,31 @@ public sealed class UploadEventDispatcherService : BackgroundService
         _logger = logger;
     }
 
+    public RedisUploadEventStream? RedisStream { get; init; }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("Upload event dispatcher started");
+
+        if (RedisStream is { } stream)
+        {
+            await foreach (var (id, envelope) in stream.ReadAsync(stoppingToken))
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                deadline.CancelAfter(TimeSpan.FromMinutes(2));
+                try
+                {
+                    await DispatchAsync(envelope, deadline.Token);
+                    if (!deadline.IsCancellationRequested)
+                        await stream.AcknowledgeAsync(id);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "Unhandled error dispatching Redis upload event {EntryId}", id);
+                }
+            }
+            return;
+        }
 
         await foreach (var envelope in _bus.Reader.ReadAllAsync(stoppingToken))
         {
@@ -53,6 +75,8 @@ public sealed class UploadEventDispatcherService : BackgroundService
 
         foreach (var handler in handlers)
         {
+            if (ct.IsCancellationRequested)
+                break;
             try
             {
                 switch (envelope.Kind)

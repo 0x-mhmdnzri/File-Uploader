@@ -536,3 +536,6 @@ Temporary Items
 *.icloud
 
 # End of https://www.toptal.com/developers/gitignore/api/jetbrains+all,macos,csharp,dotnetcore
+
+# Local uploader connection credentials
+/WebApi/appsettings.Local.json

@@ -1,59 +1,40 @@
-# BACKLOG — File Uploader (own file service, S3-inspired)
+﻿# بک‌لاگ File Uploader API
 
-Last updated: 2026-08-15 (`dev`) — **P4 complete** + **optional items complete**.
+تاریخ ۲۰۲۶-۱۲-۰۵. دامنه کار، API، ذخیره‌سازی، بهینه‌سازی و عملیات سرویس است. WebApp کلاینت تست است.
 
----
+## P0 — مهاجرت و آمادگی انتشار
 
-## Done
+| شناسه | کار | معیار پذیرش |
+| --- | --- | --- |
+| MIG-01 | اجرای import روی snapshot واقعی SQL و MongoDB مقصد | تعداد نشست‌ها و metadata مطابق باشد. نمونه‌های pending، completed و expired از مسیر API بررسی شوند. اجرای مجدد بدون تغییر منبع موفق باشد و تعارض گزارش شود. |
+| MIG-02 | تمرین cutover و بازیابی | writer قدیمی قبل از cutover متوقف شود. بکاپ metadata و فایل‌ها restore شود. روش بازگرداندن تغییرات پس از cutover پیش از انتشار مشخص باشد. |
+| OPS-01 | اجرای proof دو نمونه با MongoDB و Redis واقعی | upload، دانلود، CAS، crash worker و بازیابی pending بررسی شوند. نتیجه جداگانه برای MongoDB و Redis ثبت شود. |
+| PERF-01 | ثبت خط پایه و مقایسه قبل و بعد | throughput، p50/p95/p99 برای initiate و chunk/status، Redis RTT، MongoDB explain، CPU و RAM در بار یکسان ثبت شوند. |
 
-### Single-node / in-process
-- [x] Chunked parallel upload, merge modes, integrity, auth, audit, quotas, StorageBench
+## P0 — امنیت پیش از دسترسی بیرونی
 
-### P4.0 Explicit non-goals
-- [x] NG1 — Documented + boot log: in-process locks/caches are not cross-node coordination
-- [x] NG2 — Sticky LB rejected as HA; `SharedPartStoreConfigured` required when MultiInstance on
-- [x] NG3 — External S3/MinIO forbidden as product plane under MultiInstance (override only for lab)
-- [x] `MultiInstance` options + `MultiInstanceStartupGuard` fail-fast policy
+موارد زیر از مراحل threat model، کنترل پلتفرم، بازبینی کد و اثبات دفاعی مهارت [hamkara-api-security](.agents/skills/hamkara-api-security/SKILL.md) استخراج شده‌اند. وضعیت همه موارد این بخش باز است.
 
-### P4.1 Shared metadata (D1–D4)
-- [x] D1 Postgres/Sqlite provider switch
-- [x] D2 Version token
-- [x] D3 CAS Pending → Completing → Completed/Failed
-- [x] D4 Complete ignores session cache
+| شناسه | مرجع مهارت | کار و معیار پذیرش |
+| --- | --- | --- |
+| SEC-01 | 03، 05 | مالکیت نشست را در chunk، complete، status، content و abort با هویت معتبر enforce کنید. دو هویت مصنوعی را از مسیر عادی API بررسی کنید و نبود تغییر داده پس از رد درخواست را اثبات کنید. |
+| SEC-02 | 10، 12، 14 | MongoDB و Redis روی شبکه خصوصی با TLS و هویت مجزا اجرا شوند. حساب runtime و حساب import/index تفکیک شوند. ACL Redis به namespace و فرمان‌های لازم محدود شود. دسترسی با حساب فاقد مجوز در محیط تست رد شود. |
+| SEC-03 | 09، 10، 14 | secret را از config متنی و image خارج کنید. چرخش API key، MongoDB، Redis، webhook و RabbitMQ را مستند و تمرین کنید. لاگ‌ها URI، credential و هدر محرمانه را ثبت نکنند. |
+| SEC-04 | 02، 06، 08 | سقف بایت پس از decompression، طول metadata، حجم کل و شمار عملیات همزمان را در API و storage اعمال کنید. ورودی مصنوعی بیش از حد با status تعریف‌شده رد شود و chunk ناقص باقی نماند. |
+| SEC-05 | 02، 05، 08 | سیاست dedupe را به محدوده مالکیت و اثبات صحت محتوا محدود کنید. fingerprint نمونه‌ای فقط برای یافتن کاندید و SHA-256 کامل برای تأیید سیاست مصوب استفاده شود. |
+| SEC-06 | 10، 12، 13 | ingress، forwarded headers فقط از پراکسی معتبر، TLS، Host allowlist و CORS مقصد واقعی را تنظیم کنید. دسترسی بیرونی به metrics، Swagger و جزئیات readiness بررسی شود. |
+| SEC-07 | 09، 11، 15 | خطاهای بیرونی عمومی و audit با فیلدهای ساختاریافته محدود باشد. correlation ID، هشدار خطاهای اعتبارسنجی/مجوز و retention با لاگ مصنوعی اثبات شود. |
+| SEC-08 | 06، 10، 14 | مقصد webhook را به endpointهای مجاز محدود کنید. دسترسی شبکه خروجی، TLS verification و چرخش رمز را با تنظیمات و تست پذیرش بررسی کنید. |
+| SEC-09 | 10، 15، 16 | NuGet و imageها را در CI برای وابستگی‌های آسیب‌پذیر و پشتیبانی runtime بررسی کنید. اسکن secret و build غیر root را به بررسی انتشار اضافه کنید. |
 
-### P4.2 Shared part store (D5–D7, D9)
-- [x] D5 Stable part key `{uploadId}/part/{index}` (FS + S3 aligned)
-- [x] D6 Shared filesystem volume gate + boot log of resolved TempPath/FinalPath
-- [x] D7 Shared-FS failure modes documented in `docs/MULTI-INSTANCE.md`
-- [x] D9 Merge never assumes node-local-only temp (centralized `PartPath` helpers)
-- [x] D8 Owned blob nodes **design** (`docs/OWNED-BLOB-NODES.md`)
+## P1 — پایداری و عملکرد
 
-### P4.3 Thin distributed coordination (D10–D12)
-- [x] D10 Idempotent chunk PUT
-- [x] D11 CAS abort
-- [x] D12 Cluster-safe orphan cleanup
-
-### P4.4 Load balancer & client contract (D13–D15)
-- [x] D13 LB policy documented
-- [x] D14 `/health/live` + `/health/ready`
-- [x] D15 Client contract + PROXY docs
-
-### P4.5 Proof tests (D16–D18)
-- [x] D16–D18 unit + HTTP proofs
-- [x] Two-process docker compose + GitHub Actions CI
-
-### Optional (completed)
-- [x] EF migrations instead of EnsureCreated (`docs/MIGRATIONS.md`)
-- [x] Expand HTTP proofs to true two-process CI (`.github/workflows/proofs.yml`)
-- [x] D8 owned blob nodes design
-
----
-
-## Future (not scheduled)
-
-| Item | Notes |
-|------|--------|
-| Blob node **implementation** | Follow `docs/OWNED-BLOB-NODES.md` when shared FS is no longer enough |
-| Provider-split migrations | Only if Sqlite/Postgres SQL diverges heavily |
-
-Primary docs: `docs/MULTI-INSTANCE.md`, `docs/PROOFS.md`, `docs/OWNED-BLOB-NODES.md`, `docs/MIGRATIONS.md`.
+| شناسه | کار | معیار پذیرش |
+| --- | --- | --- |
+| REL-01 | outbox MongoDB برای رویداد lifecycle | رویداد با metadata ثبت شود. قطعی میان CAS و XADD، restart و مصرف تکراری با کلید idempotency آزموده شوند. |
+| REL-02 | تحویل قابل ردیابی به webhook و RabbitMQ | موفقیت هر handler ثبت شود. retry محدود، dead-letter، هشدار lag و سقف ظرفیت stream به سیاست مصوب متصل شوند. |
+| REL-03 | صف پایدار complete | انتقال به صف مشترک پس از طراحی claim و fencing برای عملیات merge و پاک‌سازی فایل. در crash بین CAS و enqueue و پس از نوشتن فایل، نتیجه بدون ادغام همزمان بازیابی شود. |
+| REL-04 | بکاپ و بازیابی مستقل MongoDB، فایل‌ها و Redis | RPO/RTO با restore آزمایشی و سنجش قابلیت دانلود ثبت شود. Redis stream سیاست persistence و eviction مناسب داشته باشد. |
+| PERF-02 | کاهش هزینه quota و listing | با داده نماینده explain و پروفایل I/O ثبت شود. در صورت غالب بودن quota، شمارنده اتمیک با آزمون رقابت طراحی شود. |
+| PERF-03 | ظرفیت‌سنجی Redis | latency، pending، lag، اندازه stream و consumerهای بدون مصرف اندازه‌گیری شوند. سیاست پاک‌سازی consumer و کنترل ظرفیت با آزمون بار بررسی شود. |
+| STORE-01 | عملیاتی‌کردن BlobNodes | proof compose، خرابی گره و بازیابی فایل با دو نمونه ارائه شود. |

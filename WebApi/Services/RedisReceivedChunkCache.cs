@@ -18,8 +18,8 @@ public sealed class RedisReceivedChunkCache : IReceivedChunkCache
 
     public RedisReceivedChunkCache(IConnectionMultiplexer mux, IOptions<RedisOptions> options)
     {
-        _db = mux.GetDatabase();
         var o = options.Value;
+        _db = mux.GetDatabase(o.Database);
         _prefix = o.KeyPrefix ?? "fu:";
         _ttl = TimeSpan.FromSeconds(Math.Max(30, o.ReceivedChunksTtlSeconds));
     }
@@ -59,8 +59,10 @@ public sealed class RedisReceivedChunkCache : IReceivedChunkCache
         try
         {
             var key = Key(uploadId);
-            _db.SetAdd(key, chunkIndex);
-            _db.KeyExpire(key, _ttl);
+            _db.ScriptEvaluate("""
+                redis.call('SADD', KEYS[1], ARGV[1])
+                return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+                """, [key], [chunkIndex, (long)_ttl.TotalMilliseconds]);
         }
         catch
         {

@@ -1,5 +1,5 @@
-using Microsoft.Extensions.Options;
-using WebApi.Storages;
+using WebApi.Interfaces;
+using WebApi.Services;
 
 namespace WebApi.BackgroundServices;
 
