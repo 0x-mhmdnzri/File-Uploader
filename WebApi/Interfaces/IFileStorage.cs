@@ -34,6 +34,7 @@ public interface IFileStorage
 
     Task DeleteTempFolderAsync(Guid uploadId, CancellationToken ct = default);
 
+    Task<Stream?> OpenFinalFileAsync(string fileName, CancellationToken ct = default);
     Task DeleteFinalFileAsync(string fileName, CancellationToken ct = default);
 
     /// <summary>

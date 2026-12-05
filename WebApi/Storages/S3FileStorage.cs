@@ -244,6 +244,19 @@ public sealed class S3FileStorage : IFileStorage, IDisposable
         } while (token is not null);
     }
 
+    public async Task<Stream?> OpenFinalFileAsync(string fileName, CancellationToken ct = default)
+    {
+        try
+        {
+            var file = await _s3.GetObjectAsync(_options.Bucket, FinalKey(fileName), ct).ConfigureAwait(false);
+            return file.ResponseStream;
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
     public async Task DeleteFinalFileAsync(string fileName, CancellationToken ct = default)
     {
         var key = fileName.StartsWith("s3://", StringComparison.OrdinalIgnoreCase)

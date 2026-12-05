@@ -184,6 +184,18 @@ public sealed class BlobNodeFileStorage : IFileStorage
             await node.DeleteObjectAsync(key, ct).ConfigureAwait(false);
     }
 
+    public async Task<Stream?> OpenFinalFileAsync(string fileName, CancellationToken ct = default)
+    {
+        var key = FinalKey(fileName);
+        foreach (var node in _resolver.All)
+        {
+            if (await node.ExistsAsync(key, ct).ConfigureAwait(false))
+                return await node.GetObjectAsync(key, ct).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
     public async Task DeleteFinalFileAsync(string fileName, CancellationToken ct = default)
     {
         var key = fileName.StartsWith("files/", StringComparison.Ordinal)

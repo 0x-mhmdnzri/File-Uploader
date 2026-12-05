@@ -402,6 +402,21 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         return Task.CompletedTask;
     }
 
+    public Task<Stream?> OpenFinalFileAsync(string fileName, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var path = Path.Combine(_options.FinalPath, Path.GetFileName(fileName));
+        try
+        {
+            return Task.FromResult<Stream?>(new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.Read, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan));
+        }
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return Task.FromResult<Stream?>(null);
+        }
+    }
+
     public Task DeleteFinalFileAsync(string fileName, CancellationToken ct = default)
     {
         var path = Path.Combine(_options.FinalPath, Path.GetFileName(fileName));

@@ -306,6 +306,7 @@ public class UploadService : IUploadService
 
         string finalPath;
         string actualChecksum;
+        bool signatureMatches;
         try
         {
             (finalPath, actualChecksum) = await _storage.MergeAsync(
@@ -316,6 +317,7 @@ public class UploadService : IUploadService
                 session.ChunkSize,
                 computeHash,
                 ct);
+            signatureMatches = await HasExpectedSignatureAsync(session.FileName, finalPath, ct);
         }
         catch (Exception ex)
         {
@@ -329,13 +331,12 @@ public class UploadService : IUploadService
             return;
         }
 
-        if (expectedChecksum is not null &&
-            !string.IsNullOrEmpty(actualChecksum) &&
-            !string.Equals(actualChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase))
+        var checksumMatches = expectedChecksum is null || string.IsNullOrEmpty(actualChecksum) ||
+            string.Equals(actualChecksum, expectedChecksum, StringComparison.OrdinalIgnoreCase);
+        if (!checksumMatches || !signatureMatches)
         {
-            _logger.LogWarning(
-                "Checksum mismatch for upload {UploadId}. Expected={Expected}, Actual={Actual}",
-                uploadId, expectedChecksum, actualChecksum);
+            var reason = checksumMatches ? "signature_mismatch" : "checksum_mismatch";
+            _logger.LogWarning("Final content rejected for upload {UploadId}: {Reason}", uploadId, reason);
 
             try { await _storage.DeleteFinalFileAsync(Path.GetFileName(finalPath), ct); }
             catch (Exception delEx) { _logger.LogWarning(delEx, "Failed to delete mismatched final for {UploadId}", uploadId); }
@@ -344,8 +345,8 @@ public class UploadService : IUploadService
             _sessionCache.Remove(uploadId);
             _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
-            _audit.UploadFailed(uploadId, session.FileName, "checksum_mismatch", session.ClientIp);
-            await SafePublishFailedAsync(session, "checksum_mismatch", ct);
+            _audit.UploadFailed(uploadId, session.FileName, reason, session.ClientIp);
+            await SafePublishFailedAsync(session, reason, ct);
             return;
         }
 
@@ -397,6 +398,28 @@ public class UploadService : IUploadService
 
         await SafePublishCompletedAsync(session, ct);
         _metrics.RecordCompleteJobDuration(sw.Elapsed.TotalMilliseconds);
+    }
+
+    private async Task<bool> HasExpectedSignatureAsync(string fileName, string finalPath, CancellationToken ct)
+    {
+        var signature = Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".png" => new byte[] { 0x89, 0x50, 0x4E, 0x47 },
+            ".jpg" or ".jpeg" => new byte[] { 0xFF, 0xD8, 0xFF },
+            ".pdf" => "%PDF"u8.ToArray(),
+            ".glb" => "glTF"u8.ToArray(),
+            _ => null
+        };
+        if (signature is null)
+            return true;
+
+        await using var file = await _storage.OpenFinalFileAsync(Path.GetFileName(finalPath), ct);
+        if (file is null)
+            return false;
+
+        var header = new byte[signature.Length];
+        var read = await file.ReadAtLeastAsync(header, header.Length, false, ct);
+        return read == header.Length && header.AsSpan().SequenceEqual(signature);
     }
 
     public async Task AbortAsync(Guid uploadId, CancellationToken ct = default)

@@ -285,6 +285,25 @@ public class UploadController : ControllerBase
         });
     }
 
+    [HttpGet("{uploadId:guid}/content")]
+    public async Task<IActionResult> Content([FromRoute] Guid uploadId, CancellationToken ct = default)
+    {
+        var session = await _service.GetStatusAsync(uploadId, ct);
+        if (session?.Status != WebApi.Domain.UploadStatus.Completed || string.IsNullOrEmpty(session.FinalFileName))
+            return NotFound();
+
+        var stream = await _storage.OpenFinalFileAsync(session.FinalFileName, ct);
+        if (stream is null)
+            return NotFound();
+
+        var types = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+        types.TryGetContentType(session.FinalFileName, out var mediaType);
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        Response.Headers["Content-Security-Policy"] = "sandbox";
+        Response.Headers.ContentLength = session.TotalSize;
+        return File(stream, mediaType ?? "application/octet-stream");
+    }
+
     private sealed class CompleteRequest
     {
         public string? Checksum { get; set; }

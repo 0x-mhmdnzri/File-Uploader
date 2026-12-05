@@ -25,6 +25,13 @@ Client ──► LB (no session affinity) ──► API node A|B|C
 | 4 | `POST /api/uploads/{id}/complete` | Soft | CAS: only one node merges; already `Completed` returns path; concurrent complete → retry status |
 | 5 | `DELETE /api/uploads/{id}` | Soft | CAS abort; safe if already terminal |
 
+## Read completed content
+
+`GET /api/uploads/{id}/content` returns the completed file as a byte stream.
+The response has a server-selected media type and a content length.
+It returns `404` if the upload is incomplete or the stored file is missing.
+The route uses the same API key as other upload routes.
+
 ## Retry rules (client)
 
 | Response | Action |
