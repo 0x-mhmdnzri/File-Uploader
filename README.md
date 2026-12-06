@@ -406,6 +406,16 @@ docker compose -f docker-compose.multi.yml up --build --wait
 This prefix applies to NGINX, Redis, and the default MongoDB image. The API build pulls its
 .NET base images from Microsoft Container Registry.
 
+If MongoDB exits with code `62` after switching to 7.0, use the 8.0 image with the existing
+`mongodata` volume. In PowerShell, clear any session-level image override and start Compose again:
+
+```powershell
+Remove-Item Env:UPLOADER_MONGO_IMAGE -ErrorAction SilentlyContinue
+docker compose -f docker-compose.multi.yml up --build --wait
+```
+
+If `UPLOADER_MONGO_IMAGE` is set in `.env`, remove that override or update it to the 8.0 image.
+
 NGINX listens at `http://localhost:5073`. Compose starts two API replicas by default.
 
 To scale the API to four replicas, run:
