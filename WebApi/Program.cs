@@ -332,6 +332,9 @@ try
         var storage = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<StorageOptions>>().Value;
         var guardLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MultiInstance");
         MultiInstanceStartupGuard.ValidateOrThrow(mi, storage, dbProvider, guardLogger);
+        if (mi.Enabled && app.Services.GetRequiredService<IFileStorage>() is not FileSystemStorage)
+            throw new InvalidOperationException("Multi-instance writes require FileSystem storage on a shared volume with file locks.");
+
 
         // Integrity policy (perf 1.5): warn loudly when full-file SHA is disabled
         if (!storage.AlwaysComputeFullChecksum)

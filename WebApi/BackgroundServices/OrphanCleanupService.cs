@@ -75,6 +75,10 @@ public class OrphanCleanupService : BackgroundService
         {
             try
             {
+                using var lease = (storage as FileSystemStorage)?.TryAcquireWriteLock(session.Id);
+                if (storage is FileSystemStorage && lease is null)
+                    continue;
+
                 // Thin distributed lock: only one node transitions to Expired.
                 var won = await repo.TryClaimExpiredAsync(session.Id, ct);
                 if (!won)

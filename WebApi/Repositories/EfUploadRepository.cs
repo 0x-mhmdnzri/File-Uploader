@@ -72,6 +72,14 @@ public class EfUploadRepository : IUploadRepository
             .ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<Guid>> GetCompletingIdsAsync(CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        return await _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Status == UploadStatus.Completing && x.ExpiresAt > now)
+            .Select(x => x.Id).ToListAsync(ct);
+    }
+
     public Task<UploadSession?> FindCompletedByContentAsync(
         string checksumSha256Hex,
         long totalSize,
@@ -153,12 +161,13 @@ public class EfUploadRepository : IUploadRepository
             .SumAsync(x => (long?)x.TotalSize, ct) ?? 0L;
     }
 
-    public async Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default)
+    public async Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default, string? checksum = null)
     {
         var rows = await _db.UploadSessions
             .Where(x => x.Id == id && x.Status == UploadStatus.Pending)
             .ExecuteUpdateAsync(s => s
                     .SetProperty(x => x.Status, UploadStatus.Completing)
+                    .SetProperty(x => x.Checksum, x => checksum ?? x.Checksum)
                     .SetProperty(x => x.Version, x => x.Version + 1),
                 ct);
 

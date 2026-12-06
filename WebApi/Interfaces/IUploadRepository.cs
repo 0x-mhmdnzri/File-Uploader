@@ -11,6 +11,8 @@ public interface IUploadRepository
 
     Task<IReadOnlyList<UploadSession>> GetExpiredPendingAsync(CancellationToken ct = default);
 
+    Task<IReadOnlyList<Guid>> GetCompletingIdsAsync(CancellationToken ct = default);
+
     Task<UploadSession?> FindCompletedByContentAsync(
         string checksumSha256Hex,
         long totalSize,
@@ -28,7 +30,7 @@ public interface IUploadRepository
     Task<long> SumActivePendingBytesAsync(CancellationToken ct = default);
     Task<long> SumActivePendingBytesByIpAsync(string clientIp, CancellationToken ct = default);
 
-    Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default);
+    Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default, string? checksum = null);
 
     Task<bool> TryFinishCompleteAsync(
         Guid id,

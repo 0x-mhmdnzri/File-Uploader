@@ -1,14 +1,14 @@
 ﻿# Two-process multi-instance lab / CI (P4.5 expanded).
 # Usage:
 #   docker compose -f docker-compose.multi.yml up --build -d
-#   BASE_A=http://localhost:5073 BASE_B=http://localhost:5075 ./tools/proofs/http-proofs.sh
+#   python3 tools/proofs/multi-node.py
 #   docker compose -f docker-compose.multi.yml down -v
 
 name: file-uploader
 
 services:
   db:
-    image: "${UPLOADER_MONGO_IMAGE:-mongo:8.0}"
+    image: "${UPLOADER_MONGO_IMAGE:-${UPLOADER_DOCKERHUB_PREFIX:-}mongo:8.0}"
     environment:
       MONGO_INITDB_ROOT_USERNAME: lab
       MONGO_INITDB_ROOT_PASSWORD: lab-only
@@ -30,7 +30,7 @@ services:
       - mongodata:/data/db
 
   redis:
-    image: redis:7.4-alpine
+    image: "${UPLOADER_DOCKERHUB_PREFIX:-}redis:7.4-alpine"
     command: ["redis-server", "--appendonly", "yes"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -40,8 +40,11 @@ services:
     volumes:
       - redisdata:/data
 
-  api-a:
-    healthcheck: &api-healthcheck
+  api:
+    deploy:
+      replicas: 2
+    restart: unless-stopped
+    healthcheck:
       test:
         - CMD
         - bash
@@ -73,39 +76,22 @@ services:
     volumes:
       - shared_data:/data
     ports:
-      - "127.0.0.1:${UPLOADER_API_A_PORT:-5073}:8080"
+      - "127.0.0.1::8080"
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
 
-  api-b:
-    healthcheck: *api-healthcheck
-    build:
-      context: .
-      dockerfile: Dockerfile
-    environment:
-      Kestrel__EndpointDefaults__Protocols: Http1
-      Database__Provider: MongoDb
-      MongoDb__ConnectionString: "mongodb://lab:lab-only@db:27017/?authSource=admin"
-      Redis__ConnectionString: "redis:6379"
-      MultiInstance__Enabled: "true"
-      MultiInstance__SharedPartStoreConfigured: "true"
-      MultiInstance__RequirePostgres: "true"
-      StorageOptions__Provider: FileSystem
-      StorageOptions__TempPath: /data/temp
-      StorageOptions__FinalPath: /data/uploads
-      StorageOptions__PendingTtlHours: "24"
-      Auth__Enabled: "false"
-    volumes:
-      - shared_data:/data
+  nginx:
+    image: "${UPLOADER_DOCKERHUB_PREFIX:-}nginx:1.28-alpine"
+    restart: unless-stopped
     ports:
-      - "127.0.0.1:${UPLOADER_API_B_PORT:-5075}:8080"
+      - "127.0.0.1:${UPLOADER_GATEWAY_PORT:-5073}:8080"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
-      db:
-        condition: service_healthy
-      redis:
+      api:
         condition: service_healthy
 
 volumes:

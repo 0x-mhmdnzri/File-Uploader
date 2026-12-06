@@ -390,18 +390,47 @@ chmod +x tools/proofs/http-proofs.sh && BASE=http://localhost:5073 ./tools/proof
 
 ## Multi-node lab (Docker)
 
-```bash
-docker compose -f docker-compose.multi.yml up --build -d
-BASE_A=http://localhost:5073 BASE_B=http://localhost:5075 ./tools/proofs/http-proofs.sh
-docker compose -f docker-compose.multi.yml down -v
+From the project root, start the stack in PowerShell:
+
+```powershell
+docker compose -f docker-compose.multi.yml up --build --wait
 ```
 
-| Service | Port |
-|---------|------|
-| `api-a` / `api-b` | **5073** / **5075** |
-| Postgres | 5432 |
+If Docker Hub is unreachable, run these two commands in the same PowerShell session to use the Chabokan mirror:
 
-CI: `.github/workflows/proofs.yml`.
+```powershell
+$env:UPLOADER_DOCKERHUB_PREFIX = "mirror2.chabokan.net/"
+docker compose -f docker-compose.multi.yml up --build --wait
+```
+
+This prefix applies to NGINX, Redis, and the default MongoDB image. The API build pulls its
+.NET base images from Microsoft Container Registry.
+
+NGINX listens at `http://localhost:5073`. Compose starts two API replicas by default.
+
+To scale the API to four replicas, run:
+
+```powershell
+docker compose -f docker-compose.multi.yml up -d --scale api=4
+```
+
+NGINX refreshes the API addresses through Docker DNS and balances by least connections.
+
+To run the integration and end-to-end proofs:
+
+```bash
+python3 tools/proofs/multi-node.py
+```
+
+The integration proof reaches both replicas directly using their dynamically allocated loopback ports.
+The end-to-end proof uses NGINX, stops each replica in turn, and verifies upload resume, download, and recovery of a persisted completion.
+
+All replicas require the same temp and final storage. The shared filesystem must support cross-node
+exclusive file locks and atomic rename in the part directory. The Compose lab uses a single Docker
+host, NGINX, MongoDB, Redis and shared volume. Production availability across host failures requires
+redundant ingress, a replicated metadata database, and highly available shared storage.
+
+CI runs the proof in `.github/workflows/proofs.yml`.
 
 ---
 
@@ -411,7 +440,7 @@ CI: `.github/workflows/proofs.yml`.
 |-------|--------|
 | xUnit CAS | One winner for complete / abort / expire |
 | `http-proofs.sh` | Happy path, idempotent PUT, double-complete |
-| Docker two-node | Shared volume + Postgres |
+| Docker two-node | Shared volume, MongoDB, and failover through NGINX |
 | GitHub Actions | Gate on `dev` / `main` |
 
 ---

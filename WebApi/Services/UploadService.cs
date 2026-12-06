@@ -168,7 +168,7 @@ public class UploadService : IUploadService
         };
     }
 
-    public async Task EnsureCanAcceptChunkAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
+    public async Task<long> EnsureCanAcceptChunkAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
     {
         var session = await GetSessionHotAsync(uploadId, ct)
                      ?? throw new InvalidOperationException($"Upload session {uploadId} not found");
@@ -181,14 +181,14 @@ public class UploadService : IUploadService
 
         if (chunkIndex < 0 || chunkIndex >= session.TotalChunks)
             throw new InvalidOperationException($"Chunk index {chunkIndex} out of range [0, {session.TotalChunks}).");
+        return Math.Min(session.ChunkSize, session.TotalSize - (long)chunkIndex * session.ChunkSize);
     }
 
-    public async Task MarkChunkReceivedAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
+    public Task MarkChunkReceivedAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
     {
-        await EnsureCanAcceptChunkAsync(uploadId, chunkIndex, ct);
-
         _receivedCache.Mark(uploadId, chunkIndex);
         _metrics.RecordChunkUploaded();
+        return Task.CompletedTask;
     }
 
     public async Task<CompleteResult> CompleteAsync(Guid uploadId, string? checksum = null, CancellationToken ct = default)
@@ -213,7 +213,21 @@ public class UploadService : IUploadService
         if (session.IsExpired())
             throw new InvalidOperationException($"Upload session {uploadId} has expired");
 
-        var won = await _repo.TryBeginCompleteAsync(uploadId, ct);
+        if (_storage is FileSystemStorage)
+        {
+            var parts = await _storage.GetExistingChunkIndexesAsync(uploadId, ct);
+            if (parts.Count != session.TotalChunks)
+            {
+                var current = await _repo.GetAsync(uploadId, ct);
+                if (current?.Status == UploadStatus.Completed)
+                    return CompleteResult.Done(current.FinalFileName ?? current.FileName);
+                if (current?.Status == UploadStatus.Completing)
+                    return CompleteResult.Background();
+                throw new InvalidOperationException("Upload all chunks before completing the upload.");
+            }
+        }
+
+        var won = await _repo.TryBeginCompleteAsync(uploadId, ct, NormalizeChecksum(checksum));
         if (!won)
         {
             session = await _repo.GetAsync(uploadId, ct)
@@ -223,12 +237,15 @@ public class UploadService : IUploadService
                 return CompleteResult.Done(session.FinalFileName ?? session.FileName);
 
             // Another node (or this one) holds the Completing lease
-            return CompleteResult.Background();
+            if (session.Status == UploadStatus.Completing)
+                return CompleteResult.Background();
+
+            throw new InvalidOperationException($"Cannot complete session in status {session.Status}");
         }
 
         // Fast path: CAS acquired → enqueue heavy work and return 202 immediately (perf 1.4)
         await _completeQueue.EnqueueAsync(
-            new CompleteJob(uploadId, checksum, DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            new CompleteJob(uploadId, checksum, DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);
 
         _logger.LogDebug(
             "Complete job enqueued for {UploadId}; client should poll /status", uploadId);
@@ -243,6 +260,10 @@ public class UploadService : IUploadService
     public async Task ProcessCompleteJobAsync(CompleteJob job, CancellationToken ct = default)
     {
         var uploadId = job.UploadId;
+        using var lease = (_storage as FileSystemStorage)?.TryAcquireWriteLock(uploadId);
+        if (_storage is FileSystemStorage && lease is null)
+            return;
+
         var checksum = job.ClientChecksum;
         var sw = Stopwatch.StartNew();
 
@@ -319,6 +340,16 @@ public class UploadService : IUploadService
                 ct);
             signatureMatches = await HasExpectedSignatureAsync(session.FileName, finalPath, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (_storage is FileSystemStorage && ex is IOException)
+        {
+            // Parts survive transient storage errors so a later recovery pass can retry.
+            _logger.LogWarning(ex, "Retrying merge for upload {UploadId} on recovery", uploadId);
+            return;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Merge failed for upload {UploadId}", uploadId);
@@ -377,6 +408,12 @@ public class UploadService : IUploadService
                 "CAS finish failed for {UploadId} after successful merge; manual check required. Path={Path}",
                 uploadId, finalPath);
             return;
+        }
+
+        if (_storage is FileSystemStorage)
+        {
+            try { await _storage.DeleteTempFolderAsync(uploadId, CancellationToken.None); }
+            catch (IOException ex) { _logger.LogWarning(ex, "Could not remove parts for {UploadId}", uploadId); }
         }
 
         _metrics.RecordCompleted(session.TotalSize);

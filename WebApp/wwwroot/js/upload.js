@@ -338,9 +338,6 @@ window.uploaderInit = function (apiBase, apiKey) {
 
     async function apiUploadChunk(uploadId, index, blob, fileMime) {
         const headers = authHeaders();
-        // HTTP/2 friendly: keepalive reuses the connection (perf 3.2)
-        const fetchOpts = { method: 'PUT', keepalive: true };
-
         let body = blob;
         if (requireChunkCrc32 || requireChunkSha256) {
             // Integrity headers must cover the *decoded* payload the server will store
@@ -356,7 +353,8 @@ window.uploaderInit = function (apiBase, apiKey) {
         }
 
         const r = await fetch(`${apiBase}/api/uploads/${uploadId}/chunk/${index}`, {
-            ...fetchOpts,
+            // The Fetch keepalive flag caps pending request bodies at 64 KiB.
+            method: 'PUT',
             headers,
             body
         });

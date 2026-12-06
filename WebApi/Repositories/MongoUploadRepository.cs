@@ -67,6 +67,10 @@ public sealed class MongoUploadRepository(IMongoDatabase database) : IUploadRepo
     public async Task<IReadOnlyList<UploadSession>> GetExpiredPendingAsync(CancellationToken ct = default) =>
         await _sessions.Find(InProgress & Filter.Lte(x => x.ExpiresAt, DateTime.UtcNow)).ToListAsync(ct);
 
+    public async Task<IReadOnlyList<Guid>> GetCompletingIdsAsync(CancellationToken ct = default) =>
+        await _sessions.Find(Filter.Eq(x => x.Status, UploadStatus.Completing) & Filter.Gt(x => x.ExpiresAt, DateTime.UtcNow))
+            .Project(x => x.Id).ToListAsync(ct);
+
     public Task<UploadSession?> FindCompletedByContentAsync(string checksumSha256Hex, long totalSize, CancellationToken ct = default)
     {
         var hash = checksumSha256Hex.Trim().ToLowerInvariant();
@@ -106,8 +110,9 @@ public sealed class MongoUploadRepository(IMongoDatabase database) : IUploadRepo
         return result?.Bytes ?? 0;
     }
 
-    public Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default) =>
-        TransitionAsync(id, Filter.Eq(x => x.Status, UploadStatus.Pending), UploadStatus.Completing, ct);
+    public Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken ct = default, string? checksum = null) =>
+        TransitionAsync(id, Filter.Eq(x => x.Status, UploadStatus.Pending), UploadStatus.Completing, ct,
+            checksum is null ? null : Update.Set(x => x.Checksum, checksum));
 
     public Task<bool> TryFinishCompleteAsync(Guid id, string finalFileName, string? checksum,
         string? contentFingerprint = null, CancellationToken ct = default) =>

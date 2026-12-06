@@ -1,5 +1,6 @@
 using WebApi.Interfaces;
 using WebApi.Services;
+using WebApi.Storages;
 
 namespace WebApi.BackgroundServices;
 
@@ -23,7 +24,38 @@ public sealed class CompleteBackgroundService : BackgroundService
         _logger = logger;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.WhenAll(ProcessQueueAsync(stoppingToken), RecoverAsync(stoppingToken));
+
+    private async Task RecoverAsync(CancellationToken ct)
+    {
+        await using var startupScope = _scopeFactory.CreateAsyncScope();
+        if (startupScope.ServiceProvider.GetRequiredService<IFileStorage>() is not FileSystemStorage)
+            return;
+
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        do
+        {
+            try
+            {
+                await using var scope = _scopeFactory.CreateAsyncScope();
+                var repo = scope.ServiceProvider.GetRequiredService<IUploadRepository>();
+                var ids = await repo.GetCompletingIdsAsync(ct);
+                foreach (var id in ids)
+                {
+                    await using var jobScope = _scopeFactory.CreateAsyncScope();
+                    var service = jobScope.ServiceProvider.GetRequiredService<IUploadService>();
+                    await service.ProcessCompleteJobAsync(new CompleteJob(id, null, DateTimeOffset.UtcNow), ct);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Could not recover incomplete uploads");
+            }
+        } while (await timer.WaitForNextTickAsync(ct));
+    }
+
+    private async Task ProcessQueueAsync(CancellationToken stoppingToken)
     {
         _logger.LogInformation("CompleteBackgroundService started");
 

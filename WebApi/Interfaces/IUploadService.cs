@@ -19,7 +19,7 @@ public interface IUploadService
         string? clientIp = null,
         CancellationToken ct = default);
 
-    Task EnsureCanAcceptChunkAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default);
+    Task<long> EnsureCanAcceptChunkAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default);
 
     Task MarkChunkReceivedAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default);
 

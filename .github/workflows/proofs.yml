@@ -22,26 +22,13 @@ jobs:
     needs: unit-cas
     steps:
       - uses: actions/checkout@v4
-      - name: Start two API nodes + MongoDB and Redis
-        run: docker compose -f docker-compose.multi.yml up --build -d
-      - name: Wait for readiness on both nodes
-        run: |
-          set -e
-          for i in $(seq 1 60); do
-            A=$(curl -sf http://localhost:5073/health/ready | jq -r .status || echo fail)
-            B=$(curl -sf http://localhost:5075/health/ready | jq -r .status || echo fail)
-            echo "try $i A=$A B=$B"
-            if [ "$A" = "Healthy" ] && [ "$B" = "Healthy" ]; then
-              exit 0
-            fi
-            sleep 2
-          done
-          docker compose -f docker-compose.multi.yml logs
-          exit 1
-      - name: HTTP proofs across A and B
-        run: |
-          chmod +x tools/proofs/http-proofs.sh
-          BASE_A=http://localhost:5073 BASE_B=http://localhost:5075 ./tools/proofs/http-proofs.sh
+      - name: Start NGINX, two API replicas, MongoDB, and Redis
+        run: docker compose -f docker-compose.multi.yml up --build --wait --wait-timeout 120
+      - name: Integration and NGINX end-to-end proofs
+        run: python3 tools/proofs/multi-node.py
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose -f docker-compose.multi.yml logs
       - name: Tear down
         if: always()
         run: docker compose -f docker-compose.multi.yml down -v

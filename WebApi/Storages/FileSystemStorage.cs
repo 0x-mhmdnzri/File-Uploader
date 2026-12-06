@@ -57,15 +57,70 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         return Task.CompletedTask;
     }
 
-    public async Task SaveChunkAsync(Guid uploadId, int chunkIndex, Stream data, CancellationToken ct = default)
+    public Task SaveChunkAsync(Guid uploadId, int chunkIndex, Stream data, CancellationToken ct = default)
+    {
+        Directory.CreateDirectory(PartDir(uploadId));
+        return WriteChunkAsync(PartPath(uploadId, chunkIndex), data, ct);
+    }
+
+    internal FileStream? TryAcquireWriteLock(Guid uploadId, int chunkIndex = -1)
+    {
+        // Keep the lock files outside session cleanup. Never unlink a lock file
+        // while a process could still hold an open handle to it.
+        var directory = Path.Combine(_options.TempPath, ".locks");
+        Directory.CreateDirectory(directory);
+        var stripe = (uint)HashCodeForLock(uploadId, chunkIndex) % 65536;
+        try
+        {
+            return new FileStream(Path.Combine(directory, stripe.ToString("x4")),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        // FileShare.None uses flock on Unix and an exclusive share mode on Windows.
+        catch (IOException ex) when (ex.HResult is 11 or 35 ||
+                                     (uint)ex.HResult is 0x80070020 or 0x80070021)
+        {
+            return null;
+        }
+    }
+
+    private static int HashCodeForLock(Guid uploadId, int chunkIndex) =>
+        unchecked(uploadId.GetHashCode() * 397 ^ chunkIndex);
+
+    public async Task<bool> PublishChunkAsync(Guid uploadId, int index, Stream data,
+        long expectedSize, Action validate, CancellationToken ct)
+    {
+        FileStream? lease;
+        while ((lease = TryAcquireWriteLock(uploadId, index)) is null)
+            await Task.Delay(TimeSpan.FromMilliseconds(25), ct);
+
+        using (lease)
+        {
+            var path = PartPath(uploadId, index);
+            if (File.Exists(path))
+                return false;
+
+            var pending = path + ".pending";
+            try
+            {
+                await WriteChunkAsync(pending, data, ct, expectedSize);
+                validate();
+                ct.ThrowIfCancellationRequested();
+                File.Move(pending, path);
+                return true;
+            }
+            finally
+            {
+                if (File.Exists(pending))
+                    File.Delete(pending);
+            }
+        }
+    }
+
+    private async Task WriteChunkAsync(string filePath, Stream data, CancellationToken ct, long? expectedSize = null)
     {
         await _diskGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            Directory.CreateDirectory(PartDir(uploadId));
-
-            var filePath = PartPath(uploadId, chunkIndex);
-
             var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
             try
             {
@@ -80,8 +135,14 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                 int read;
                 while ((read = await data.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
                 {
+                    if (expectedSize is long limit && fs.Position + read > limit)
+                        throw new InvalidOperationException($"Chunk exceeds its expected size of {limit} bytes.");
+
                     await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 }
+
+                if (expectedSize is long size && fs.Position != size)
+                    throw new InvalidOperationException($"Chunk must contain {size} bytes.");
 
                 await fs.FlushAsync(ct).ConfigureAwait(false);
             }
@@ -237,7 +298,6 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                 sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
                 var hex = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
 
-                await DeleteTempFolderAsync(uploadId, ct).ConfigureAwait(false);
                 return (finalPath, hex);
             }
             finally
@@ -372,23 +432,13 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         if (hash)
             sha256Hex = await _hasher.ComputeSha256Async(finalPath, ct).ConfigureAwait(false);
 
-        await DeleteTempFolderAsync(uploadId, ct).ConfigureAwait(false);
         return (finalPath, sha256Hex);
     }
 
     private string ResolveFinalPath(Guid uploadId, string fileName)
     {
         var safeName = Path.GetFileName(fileName);
-        var finalPath = Path.Combine(_options.FinalPath, safeName);
-
-        if (File.Exists(finalPath))
-        {
-            var nameWithoutExt = Path.GetFileNameWithoutExtension(safeName);
-            var ext = Path.GetExtension(safeName);
-            finalPath = Path.Combine(_options.FinalPath, $"{nameWithoutExt}_{uploadId:N}{ext}");
-        }
-
-        return finalPath;
+        return Path.Combine(_options.FinalPath, $"{uploadId:N}_{safeName}");
     }
 
     public Task<string> ComputeSha256Async(string filePath, CancellationToken ct = default)

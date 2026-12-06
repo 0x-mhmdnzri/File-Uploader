@@ -25,6 +25,22 @@ public class CasCoordinationTests
     };
 
     [Fact]
+    public async Task RecoveryFindsTheWinningCompleteWithItsPersistedChecksum()
+    {
+        var repo = new InMemoryUploadRepository();
+        var session = NewPending();
+        await repo.AddAsync(session);
+
+        Assert.True(await repo.TryBeginCompleteAsync(session.Id, checksum: new string('a', 64)));
+        Assert.False(await repo.TryBeginCompleteAsync(session.Id, checksum: new string('b', 64)));
+        Assert.Equal(session.Id, Assert.Single(await repo.GetCompletingIdsAsync()));
+        Assert.Equal(new string('a', 64), (await repo.GetAsync(session.Id))!.Checksum);
+
+        Assert.True(await repo.TryFinishCompleteAsync(session.Id, "final.bin", new string('a', 64)));
+        Assert.Empty(await repo.GetCompletingIdsAsync());
+    }
+
+    [Fact]
     public async Task D16_HappyPath_CompleteLease_ThenFinish()
     {
         var repo = new InMemoryUploadRepository();

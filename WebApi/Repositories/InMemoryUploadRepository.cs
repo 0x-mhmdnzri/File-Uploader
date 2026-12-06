@@ -61,6 +61,11 @@ public class InMemoryUploadRepository : IUploadRepository
         return Task.FromResult<IReadOnlyList<UploadSession>>(expired);
     }
 
+    public Task<IReadOnlyList<Guid>> GetCompletingIdsAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<Guid>>(_store.Values
+            .Where(x => x.Status == UploadStatus.Completing && !x.IsExpired())
+            .Select(x => x.Id).ToArray());
+
     public Task<UploadSession?> FindCompletedByContentAsync(
         string checksumSha256Hex,
         long totalSize,
@@ -158,7 +163,7 @@ public class InMemoryUploadRepository : IUploadRepository
         return Task.FromResult(sum);
     }
 
-    public Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<bool> TryBeginCompleteAsync(Guid id, CancellationToken cancellationToken = default, string? checksum = null)
     {
         lock (_gate)
         {
@@ -170,6 +175,7 @@ public class InMemoryUploadRepository : IUploadRepository
 
             var next = Clone(current);
             next.Status = UploadStatus.Completing;
+            next.Checksum = checksum ?? current.Checksum;
             next.Version = current.Version + 1;
             _store[id] = next;
             return Task.FromResult(true);

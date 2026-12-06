@@ -103,7 +103,7 @@ public class UploadController : ControllerBase
         var sw = Stopwatch.StartNew();
         try
         {
-            await _service.EnsureCanAcceptChunkAsync(uploadId, index, ct);
+            var expectedSize = await _service.EnsureCanAcceptChunkAsync(uploadId, index, ct);
 
             if (await _storage.ChunkExistsAsync(uploadId, index))
             {
@@ -127,68 +127,65 @@ public class UploadController : ControllerBase
             var needCrc = !string.IsNullOrWhiteSpace(expectedCrc) || _options.RequireChunkCrc32;
             var needSha = !string.IsNullOrWhiteSpace(expectedSha) || _options.RequireChunkSha256;
 
-            if (needCrc || needSha)
+            Crc32? crc = needCrc ? new Crc32() : null;
+            using var sha = needSha ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+
+            void ValidateChecksum()
             {
-                Crc32? crc = needCrc ? new Crc32() : null;
-                IncrementalHash? sha = needSha ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
-
-                await using var tee = new TeeReadStream(decoded, mem =>
+                if (crc is not null)
                 {
-                    if (crc is not null)
-                        crc.Append(mem.Span);
-                    if (sha is not null)
-                        sha.AppendData(mem.Span);
-                });
-
-                await _storage.SaveChunkAsync(uploadId, index, tee, ct);
-
-                if (crc is not null && !string.IsNullOrWhiteSpace(expectedCrc))
-                {
-                    var actualCrc = Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
-                    if (!ChunkCrc32.EqualsHex(expectedCrc, actualCrc))
-                    {
-                        await _storage.DeleteChunkAsync(uploadId, index, ct);
-                        return BadRequest(new
-                        {
-                            error = $"Chunk CRC32 mismatch. Expected {expectedCrc}, got {actualCrc}."
-                        });
-                    }
+                    var actual = Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
+                    if (!ChunkCrc32.EqualsHex(expectedCrc, actual))
+                        throw new InvalidOperationException($"Chunk CRC32 mismatch. Expected {expectedCrc}, got {actual}.");
                 }
 
-                if (sha is not null && !string.IsNullOrWhiteSpace(expectedSha))
+                if (sha is not null)
                 {
-                    var actualSha = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-                    var exp = expectedSha.Trim().ToLowerInvariant();
-                    if (exp.StartsWith("sha256:"))
-                        exp = exp["sha256:".Length..];
+                    var actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+                    var expected = expectedSha.Trim().ToLowerInvariant();
+                    if (expected.StartsWith("sha256:"))
+                        expected = expected["sha256:".Length..];
 
-                    if (!string.Equals(exp, actualSha, StringComparison.OrdinalIgnoreCase))
-                    {
-                        await _storage.DeleteChunkAsync(uploadId, index, ct);
-                        return BadRequest(new
-                        {
-                            error = $"Chunk SHA-256 mismatch. Expected {exp}, got {actualSha}."
-                        });
-                    }
+                    if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Chunk SHA-256 mismatch. Expected {expected}, got {actual}.");
                 }
+            }
+
+            await using var tee = needCrc || needSha ? new TeeReadStream(decoded, mem =>
+            {
+                crc?.Append(mem.Span);
+                sha?.AppendData(mem.Span);
+            }) : null;
+
+            var wroteChunk = true;
+            if (_storage is FileSystemStorage fileSystem)
+            {
+                // Checksums are validated before the part becomes visible to status or merge.
+                wroteChunk = await fileSystem.PublishChunkAsync(uploadId, index, tee ?? decoded, expectedSize, ValidateChecksum, ct);
+            }
+            else if (tee is null && string.IsNullOrWhiteSpace(encoding))
+            {
+                // Fast path: no decompression / integrity tee required ? use PipeReader (perf 2.1)
+                // Note: when Content-Encoding is present we already went through the Stream path above.
+                await _storage.SaveChunkAsync(uploadId, index, Request.BodyReader, ct);
             }
             else
             {
-                // Fast path: no decompression / integrity tee required → use PipeReader (perf 2.1)
-                // Note: when Content-Encoding is present we already went through the Stream path above.
-                if (string.IsNullOrWhiteSpace(encoding))
+                await _storage.SaveChunkAsync(uploadId, index, tee ?? decoded, ct);
+                try
                 {
-                    await _storage.SaveChunkAsync(uploadId, index, Request.BodyReader, ct);
+                    ValidateChecksum();
                 }
-                else
+                catch (InvalidOperationException)
                 {
-                    await _storage.SaveChunkAsync(uploadId, index, decoded, ct);
+                    await _storage.DeleteChunkAsync(uploadId, index, ct);
+                    throw;
                 }
             }
 
             await _service.MarkChunkReceivedAsync(uploadId, index, ct);
             _metrics?.RecordChunkPutDuration(sw.Elapsed.TotalMilliseconds);
-            return Ok(new { idempotent = false, chunkIndex = index });
+            return Ok(new { idempotent = !wroteChunk, chunkIndex = index });
         }
         catch (InvalidOperationException ex)
         {
