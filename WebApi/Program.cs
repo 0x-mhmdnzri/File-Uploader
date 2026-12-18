@@ -212,6 +212,8 @@ try
     // Async complete pipeline (perf 1.4)
     builder.Services.AddSingleton<ICompleteJobQueue, ChannelCompleteJobQueue>();
     builder.Services.AddHostedService<CompleteBackgroundService>();
+    // Compresses stored uploads into .cmpz after completion (and older plain files), in-process.
+    builder.Services.AddHostedService<CompressionBackgroundService>();
 
     var healthChecks = builder.Services.AddHealthChecks()
         .AddCheck("self", () => HealthCheckResult.Healthy("process up"), tags: ["live"])
@@ -300,8 +302,8 @@ try
                 !Compressor.Codecs.CodecRegistry.TryGet(c.Codec, out _))
                 throw new InvalidOperationException($"StorageOptions.Compression.Codec '{c.Codec}' is not a known codec.");
             guardLogger.LogInformation(
-                "At-rest compression: codec={Codec} level={Level} (>{Threshold} bytes: level {LargeLevel}) block={Block}",
-                c.Codec, c.Level, c.LargeFileThresholdBytes, c.LargeFileLevel, c.BlockSizeBytes);
+                "At-rest compression ({Where}): codec={Codec} level={Level} (>{Threshold} bytes: level {LargeLevel}) block={Block}",
+                c.Background ? "background worker" : "during merge", c.Codec, c.Level, c.LargeFileThresholdBytes, c.LargeFileLevel, c.BlockSizeBytes);
         }
     }
 

@@ -14,8 +14,34 @@ complete ──► CAS Pending→Completing
             └─ enqueue job ──► 202
                    job: hash parts (unless the request already did)
                         ├─ duplicate found? ──► Completed as pointer, parts deleted
-                        └─ else: parts ──► .cmpz writer ──► {id}_{name}.cmpz.pending ──► rename ──► Completed
+                        └─ else: merge parts ──► {id}_{name} (plain) ──► Completed
+                                          (Compression.Background = false: parts ──► .cmpz directly)
+
+CompressionBackgroundService (in-process, every SweepIntervalSeconds = 10 s):
+    oldest Completed rows whose file is not .cmpz (BatchSize = 16 per pass)
+      ──► {file}.cmpz.pending ──► decode it again, check length + SHA-256 ──► rename to {file}.cmpz
+      ──► UPDATE every row with FinalFileName = {file} (originals and duplicates) ──► {file}.cmpz
+    later pass, after SupersededGraceSeconds (120 s) and no row names it: delete the plain {file}
 ```
+
+## Background compression worker
+
+Compression runs inside the API process as a hosted service (`WebApi/BackgroundServices/CompressionBackgroundService.cs`),
+started automatically with the app; nothing has to be run by hand. Completion therefore costs only merge + hash, and
+the client sees `Completed` before compression starts. The worker also compresses files stored by older builds.
+
+- **Verified before use.** The new container is decoded completely and its length and SHA-256 must equal the row's
+  values before it replaces anything. A file that fails (for example, changed on disk) stays plain, is logged as an
+  error, and is skipped until restart.
+- **No broken downloads.** Rows are repointed first; the plain file is deleted only after the grace period, so a
+  download that already read the old name still opens it. Plain files are opened with `FileShare.Delete`; if a delete
+  still fails it is retried on the next pass.
+- **Crash-safe.** Every step can be repeated: a leftover `.pending` is deleted after 6 hours, a finished `.cmpz` whose
+  rows were not yet repointed is verified and reused, and a plain file with a `.cmpz` sibling is deleted once unreferenced.
+- **Multi-instance.** A per-file lock on the shared volume lets only one node compress a given file.
+- **Cost.** One file at a time, single-threaded by default (`MaxDegreeOfParallelism = 1`), about 6–10 MB/s at level 6
+  and 21–27 MB/s at level 1 (files above `LargeFileThresholdBytes`) on the measured machine. Until a file is compressed
+  it is served plain, so nothing waits for the worker.
 
 **Duplicate** = a Completed upload with the same `TotalSize`, the same server-computed SHA-256 **and** the same
 server-computed XXH128, whose stored file still exists (for `.cmpz`, the container's recorded original length

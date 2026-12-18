@@ -37,6 +37,15 @@ public interface IUploadRepository
         long totalSize,
         CancellationToken ct = default);
 
+    /// <summary>Completed uploads whose stored file is not compressed yet (oldest first).</summary>
+    Task<IReadOnlyList<UploadSession>> GetUncompressedCompletedAsync(int limit, CancellationToken ct = default);
+
+    /// <summary>Points every row that uses <paramref name="oldName"/> (originals and duplicates) at <paramref name="newName"/>.</summary>
+    Task<int> ReplaceFinalFileNameAsync(string oldName, string newName, CancellationToken ct = default);
+
+    /// <summary>True when any row still names this stored file.</summary>
+    Task<bool> IsFinalFileReferencedAsync(string finalFileName, CancellationToken ct = default);
+
     Task<int> CountActivePendingByIpAsync(string clientIp, CancellationToken ct = default);
 
     /// <summary>Bytes of Completed uploads that own a stored file (duplicates store nothing).</summary>

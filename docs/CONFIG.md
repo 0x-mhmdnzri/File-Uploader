@@ -27,6 +27,10 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
   "InlineDedupMaxBytes": 268435456,
   "Compression": {
     "Enabled": true,
+    "Background": true,
+    "SweepIntervalSeconds": 10,
+    "BatchSize": 16,
+    "SupersededGraceSeconds": 120,
     "Codec": "auto",
     "Level": 6,
     "LargeFileThresholdBytes": 268435456,
@@ -53,6 +57,9 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
 | `DeduplicateOnComplete` | Server-side duplicate detection at complete (FileSystem). Same size + SHA-256 + XXH128, both computed by the server, and the stored file still exists → the upload completes as a pointer to it; nothing is written. See [STORAGE-COMPRESSION-DEDUP.md](STORAGE-COMPRESSION-DEDUP.md). |
 | `InlineDedupMaxBytes` | Uploads up to this size are hashed inside `complete`, so a duplicate gets `200 Completed` with `existingUploadId` at once. Larger ones return `202`; status then shows `duplicateOf`. `0` = always background. |
 | `Compression.Enabled` | Store new final files as `.cmpz` (Compressor.Core). Reads, Range and HEAD always see the original bytes. Existing uncompressed files keep working. |
+| `Compression.Background` | `true` (default): the in-process `CompressionBackgroundService` compresses stored files after completion (and older plain files). `false`: compress during the merge in the complete job. |
+| `Compression.SweepIntervalSeconds` / `BatchSize` | How often the worker looks for plain files, and how many it compresses per pass. |
+| `Compression.SupersededGraceSeconds` | Delay before a replaced plain file is deleted, so in-flight downloads keep working. |
 | `Compression.Codec` | `auto` (skips JPEG/PNG/ZIP/MP4/… and random data, DEFLATE for the rest) or a codec name (`deflate`, `lzss`, `huffman`, `rle`, `stored`). |
 | `Compression.Level` / `LargeFileLevel` / `LargeFileThresholdBytes` | 1 fastest … 9 smallest. Uploads above the threshold use `LargeFileLevel` so multi-GB files do not hold a core for minutes. |
 | `Compression.BlockSizeBytes` | Unit of random access for Range (4 KiB … 64 MiB). A range read decodes only the blocks it touches. |

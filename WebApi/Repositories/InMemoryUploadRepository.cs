@@ -139,6 +139,36 @@ public class InMemoryUploadRepository : IUploadRepository
         return Task.FromResult(hit is null ? null : Clone(hit));
     }
 
+    public Task<IReadOnlyList<UploadSession>> GetUncompressedCompletedAsync(int limit, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<UploadSession>>(_store.Values
+            .Where(s => s.Status == UploadStatus.Completed && s.FinalFileName is not null
+                        && !s.FinalFileName.EndsWith(".cmpz", StringComparison.Ordinal))
+            .OrderBy(s => s.CompletedAt)
+            .Take(limit)
+            .Select(Clone)
+            .ToList());
+
+    public Task<int> ReplaceFinalFileNameAsync(string oldName, string newName, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var count = 0;
+            foreach (var s in _store.Values.Where(s => s.FinalFileName == oldName).ToList())
+            {
+                var next = Clone(s);
+                next.FinalFileName = newName;
+                next.Version = s.Version + 1;
+                _store[s.Id] = next;
+                count++;
+            }
+
+            return Task.FromResult(count);
+        }
+    }
+
+    public Task<bool> IsFinalFileReferencedAsync(string finalFileName, CancellationToken ct = default) =>
+        Task.FromResult(_store.Values.Any(s => s.FinalFileName == finalFileName));
+
     public Task<long> SumCompletedBytesAsync(CancellationToken cancellationToken = default)
     {
         var sum = _store.Values

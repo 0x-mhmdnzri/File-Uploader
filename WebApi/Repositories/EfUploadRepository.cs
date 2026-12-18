@@ -146,6 +146,30 @@ public class EfUploadRepository : IUploadRepository
             .FirstOrDefaultAsync(ct);
     }
 
+    public async Task<IReadOnlyList<UploadSession>> GetUncompressedCompletedAsync(int limit, CancellationToken ct = default)
+    {
+        return await _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Status == UploadStatus.Completed
+                        && x.FinalFileName != null
+                        && !x.FinalFileName.EndsWith(".cmpz"))
+            .OrderBy(x => x.CompletedAt)
+            .Take(limit)
+            .ToListAsync(ct);
+    }
+
+    public Task<int> ReplaceFinalFileNameAsync(string oldName, string newName, CancellationToken ct = default)
+    {
+        return _db.UploadSessions
+            .Where(x => x.FinalFileName == oldName)
+            .ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.FinalFileName, newName)
+                    .SetProperty(x => x.Version, x => x.Version + 1),
+                ct);
+    }
+
+    public Task<bool> IsFinalFileReferencedAsync(string finalFileName, CancellationToken ct = default) =>
+        _db.UploadSessions.AnyAsync(x => x.FinalFileName == finalFileName, ct);
+
     public Task<int> CountActivePendingByIpAsync(string clientIp, CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;

@@ -3,12 +3,15 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using WebApi.Audit;
+using WebApi.BackgroundServices;
 using WebApi.Data;
 using WebApi.Domain;
 using WebApi.Events;
 using WebApi.Hashing;
+using WebApi.Interfaces;
 using WebApi.Metrics;
 using WebApi.Repositories;
 using WebApi.Services;
@@ -60,6 +63,15 @@ public sealed class DedupAndCompressionTests : IDisposable
         public required StorageOptions Options { get; init; }
 
         public void Dispose() => Storage.Dispose();
+
+        /// <summary>The in-process compression worker, wired to this harness's repository and storage.</summary>
+        public CompressionBackgroundService Worker()
+        {
+            var services = new ServiceCollection().AddSingleton<IUploadRepository>(Repo).BuildServiceProvider();
+            return new CompressionBackgroundService(
+                services.GetRequiredService<IServiceScopeFactory>(), Storage,
+                TestOptions.Create(Options), NullLogger<CompressionBackgroundService>.Instance);
+        }
 
         /// <summary>Initiate, send every chunk, complete; runs the background job if one was queued.</summary>
         public async Task<(Guid Id, CompleteResult Result)> UploadAsync(byte[] data, int chunkSize, string? checksum = null)
@@ -130,7 +142,11 @@ public sealed class DedupAndCompressionTests : IDisposable
     [Fact]
     public async Task UploadIsStoredCompressedAndReadsBackWholeAndByRange()
     {
-        using var h = Create(o => o.InlineDedupMaxBytes = 0);
+        using var h = Create(o =>
+        {
+            o.InlineDedupMaxBytes = 0;
+            o.Compression.Background = false; // compress inside the complete job
+        });
         var data = Text(3_500_000);
 
         var (id, result) = await h.UploadAsync(data, chunkSize: 1_000_000);
@@ -317,5 +333,84 @@ public sealed class DedupAndCompressionTests : IDisposable
             Assert.Equal(s.Id, hit!.Id);
             Assert.Equal(Guid.Empty, hit.DuplicateOfId);
         }
+    }
+
+    [Fact]
+    public async Task BackgroundWorkerCompressesStoredFilesAndRepointsDuplicates()
+    {
+        using var h = Create(o => o.Compression.SupersededGraceSeconds = 0);
+        var data = Text(1_500_000, seed: 21);
+        var (first, _) = await h.UploadAsync(data, 500_000);
+        var (second, dup) = await h.UploadAsync(data, 500_000);
+        Assert.Equal(first, dup.ExistingUploadId);
+
+        // complete stored the plain file; nothing is compressed until the worker runs.
+        var plain = (await h.Repo.GetAsync(first))!.FinalFileName!;
+        Assert.False(FileSystemStorage.IsCompressedName(plain));
+
+        var worker = h.Worker();
+        Assert.Equal(1, await worker.RunOnceAsync(default));
+
+        var a = await h.Repo.GetAsync(first);
+        var b = await h.Repo.GetAsync(second);
+        Assert.Equal(plain + FileSystemStorage.CompressedSuffix, a!.FinalFileName);
+        Assert.Equal(a.FinalFileName, b!.FinalFileName);            // the duplicate follows the file
+        var stored = Assert.Single(FinalFiles());                     // plain copy deleted (grace 0)
+        Assert.EndsWith(FileSystemStorage.CompressedSuffix, stored);
+        Assert.True(new FileInfo(stored).Length < data.Length / 2);
+        Assert.Equal(data, await h.ReadAllAsync(first));
+        Assert.Equal(data, await h.ReadAllAsync(second));
+
+        Assert.Equal(0, await worker.RunOnceAsync(default));          // nothing left to do
+    }
+
+    [Fact]
+    public async Task PlainFileIsKeptDuringTheGracePeriod()
+    {
+        using var h = Create(o => o.Compression.SupersededGraceSeconds = 3600);
+        var data = Text(100_000, seed: 22);
+        var (id, _) = await h.UploadAsync(data, 50_000);
+
+        Assert.Equal(1, await h.Worker().RunOnceAsync(default));
+
+        Assert.EndsWith(FileSystemStorage.CompressedSuffix, (await h.Repo.GetAsync(id))!.FinalFileName);
+        Assert.Equal(2, FinalFiles().Length); // a download that read the old name can still open it
+        Assert.Equal(data, await h.ReadAllAsync(id));
+    }
+
+    [Fact]
+    public async Task WorkerNeverReplacesAFileWhoseBytesNoLongerMatchTheChecksum()
+    {
+        using var h = Create(o => o.Compression.SupersededGraceSeconds = 0);
+        var data = Text(100_000, seed: 23);
+        var (id, _) = await h.UploadAsync(data, 50_000);
+        var path = Assert.Single(FinalFiles());
+        var bytes = await File.ReadAllBytesAsync(path);
+        bytes[777] ^= 0x20;
+        await File.WriteAllBytesAsync(path, bytes);
+
+        var worker = h.Worker();
+        Assert.Equal(0, await worker.RunOnceAsync(default));
+        Assert.Equal(0, await worker.RunOnceAsync(default)); // remembered, not retried every pass
+
+        Assert.False(FileSystemStorage.IsCompressedName((await h.Repo.GetAsync(id))!.FinalFileName!));
+        Assert.Equal(path, Assert.Single(FinalFiles()));
+    }
+
+    [Fact]
+    public async Task WorkerFinishesAfterACrashBetweenWritingAndRepointing()
+    {
+        using var h = Create(o => o.Compression.SupersededGraceSeconds = 0);
+        var data = Text(100_000, seed: 24);
+        var (id, _) = await h.UploadAsync(data, 50_000);
+        var session = await h.Repo.GetAsync(id);
+
+        // Simulate a crash: the .cmpz was written, the DB still names the plain file.
+        await h.Storage.CompressExistingFinalFileAsync(session!.FinalFileName!, session.TotalSize, session.Checksum);
+        Assert.Equal(2, FinalFiles().Length);
+
+        Assert.Equal(1, await h.Worker().RunOnceAsync(default));
+        Assert.EndsWith(FileSystemStorage.CompressedSuffix, Assert.Single(FinalFiles()));
+        Assert.Equal(data, await h.ReadAllAsync(id));
     }
 }

@@ -103,8 +103,27 @@ public class StorageOptions
 /// </summary>
 public class StorageCompressionOptions
 {
-    /// <summary>Compress newly completed uploads. Existing uncompressed files keep being served as-is.</summary>
+    /// <summary>Compress stored uploads. When false, nothing is compressed (existing .cmpz files are still served).</summary>
     public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// true (default): <c>complete</c> stores the plain file and the in-process
+    /// <c>CompressionBackgroundService</c> compresses it afterwards (and any older uncompressed file), so
+    /// completion latency does not include compression. false: compress while merging, inside the complete job.
+    /// </summary>
+    public bool Background { get; set; } = true;
+
+    /// <summary>How often the background worker looks for uncompressed files.</summary>
+    public int SweepIntervalSeconds { get; set; } = 10;
+
+    /// <summary>Files compressed per worker pass (the rest wait for the next pass).</summary>
+    public int BatchSize { get; set; } = 16;
+
+    /// <summary>
+    /// The plain file is deleted this long after its .cmpz replaced it, so downloads that already
+    /// read the old name can still open it.
+    /// </summary>
+    public int SupersededGraceSeconds { get; set; } = 120;
 
     /// <summary>"auto" (skip JPEG/ZIP/video and random data, DEFLATE the rest) or a codec name.</summary>
     public string Codec { get; set; } = "auto";

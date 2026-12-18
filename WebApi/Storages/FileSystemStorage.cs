@@ -248,7 +248,7 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         bool computeHash = true,
         CancellationToken ct = default)
     {
-        if (_options.Compression.Enabled)
+        if (_options.Compression is { Enabled: true, Background: false })
             return MergeCompressedAsync(uploadId, fileName, totalChunks, totalSize, computeHash, ct);
 
         if (!computeHash)
@@ -526,17 +526,7 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         Directory.CreateDirectory(_options.FinalPath);
         var finalPath = ResolveFinalPath(uploadId, fileName, compressed: true);
         var pending = finalPath + ".pending";
-        var c = _options.Compression;
-        var cmpzOptions = new CmpzOptions
-        {
-            Codec = c.Codec,
-            Compression = CompressionOptions.Default with
-            {
-                Level = c.LargeFileThresholdBytes > 0 && totalSize > c.LargeFileThresholdBytes ? c.LargeFileLevel : c.Level,
-                BlockSize = c.BlockSizeBytes,
-                MaxDegreeOfParallelism = Math.Max(1, c.MaxDegreeOfParallelism),
-            },
-        };
+        var cmpzOptions = CmpzOptionsFor(totalSize);
 
         var paths = Enumerable.Range(0, totalChunks).Select(i => PartPath(uploadId, i)).ToArray();
         await _diskGate.WaitAsync(ct).ConfigureAwait(false);
@@ -568,6 +558,171 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                 File.Delete(pending);
             _diskGate.Release();
         }
+    }
+
+    private CmpzOptions CmpzOptionsFor(long totalSize)
+    {
+        var c = _options.Compression;
+        return new CmpzOptions
+        {
+            Codec = c.Codec,
+            Compression = CompressionOptions.Default with
+            {
+                Level = c.LargeFileThresholdBytes > 0 && totalSize > c.LargeFileThresholdBytes ? c.LargeFileLevel : c.Level,
+                BlockSize = c.BlockSizeBytes,
+                MaxDegreeOfParallelism = Math.Max(1, c.MaxDegreeOfParallelism),
+            },
+        };
+    }
+
+    /// <summary>
+    /// Compresses an already stored plain final file into <c>{name}.cmpz</c> and returns that name.
+    /// The new file is fully decoded and checked (length, and SHA-256 when known) before it is renamed
+    /// into place; the plain file is left untouched (the caller repoints the DB, then deletes it later).
+    /// Returns null when the plain file does not exist.
+    /// </summary>
+    public async Task<string?> CompressExistingFinalFileAsync(
+        string fileName, long expectedSize, string? expectedSha256, CancellationToken ct = default)
+    {
+        var name = Path.GetFileName(fileName);
+        if (IsCompressedName(name))
+            return name;
+
+        var targetName = name + CompressedSuffix;
+        var target = Path.Combine(_options.FinalPath, targetName);
+
+        // A previous run may have finished the file but crashed before updating the DB.
+        if (File.Exists(target))
+        {
+            if (await FinalObjectExistsAsync(targetName, expectedSize, ct).ConfigureAwait(false))
+                return targetName;
+            File.Delete(target);
+        }
+
+        var source = Path.Combine(_options.FinalPath, name);
+        if (!File.Exists(source))
+            return null;
+
+        var pending = target + ".pending";
+        await _diskGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await Task.Run(() =>
+            {
+                using (var input = new FileStream(source, FileMode.Open, FileAccess.Read,
+                           FileShare.Read | FileShare.Delete, bufferSize: 0, FileOptions.SequentialScan))
+                using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None,
+                           bufferSize: 256 * 1024, FileOptions.SequentialScan))
+                {
+                    if (input.Length != expectedSize)
+                        throw new InvalidDataException($"Stored file {name} has {input.Length} bytes, expected {expectedSize}.");
+                    CmpzWriter.Compress(input, output, CmpzOptionsFor(expectedSize));
+                    output.Flush(flushToDisk: true);
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                // Decode everything once more: only a verified container replaces the original.
+                using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                using (var check = new FileStream(pending, FileMode.Open, FileAccess.Read, FileShare.Read,
+                           bufferSize: 0, FileOptions.SequentialScan))
+                using (var sink = new HashingSink(sha))
+                {
+                    var decoded = CmpzReader.Decompress(check, sink, ReadLimits);
+                    if (decoded != expectedSize)
+                        throw new InvalidDataException($"Verification of {targetName} decoded {decoded} bytes, expected {expectedSize}.");
+                }
+
+                var actual = Convert.ToHexStringLower(sha.GetHashAndReset());
+                if (!string.IsNullOrEmpty(expectedSha256) &&
+                    !string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Verification of {targetName}: SHA-256 {actual} != stored {expectedSha256}.");
+            }, ct).ConfigureAwait(false);
+
+            File.Move(pending, target, overwrite: true);
+            return targetName;
+        }
+        finally
+        {
+            if (File.Exists(pending))
+                File.Delete(pending);
+            _diskGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Plain final files whose <c>.cmpz</c> replacement has existed for at least <paramref name="grace"/>.
+    /// The caller deletes those no DB row names any more.
+    /// </summary>
+    public IReadOnlyList<string> FindSupersededFinalFiles(TimeSpan grace)
+    {
+        if (!Directory.Exists(_options.FinalPath))
+            return [];
+
+        var cutoff = DateTime.UtcNow - grace;
+        var result = new List<string>();
+        foreach (var compressed in Directory.EnumerateFiles(_options.FinalPath, "*" + CompressedSuffix))
+        {
+            var plain = compressed[..^CompressedSuffix.Length];
+            if (File.Exists(plain) && File.GetLastWriteTimeUtc(compressed) <= cutoff)
+                result.Add(Path.GetFileName(plain));
+        }
+
+        return result;
+    }
+
+    /// <summary>Deletes <c>*.pending</c> leftovers of crashed writes older than <paramref name="age"/>.</summary>
+    public int DeleteStalePendingFiles(TimeSpan age)
+    {
+        if (!Directory.Exists(_options.FinalPath))
+            return 0;
+
+        var cutoff = DateTime.UtcNow - age;
+        var deleted = 0;
+        foreach (var file in Directory.EnumerateFiles(_options.FinalPath, "*.pending"))
+        {
+            if (File.GetLastWriteTimeUtc(file) > cutoff)
+                continue;
+            try
+            {
+                File.Delete(file);
+                deleted++;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        return deleted;
+    }
+
+    /// <summary>Deletes a final file; false when it is still open elsewhere (retried on a later pass).</summary>
+    public bool TryDeleteFinalFile(string fileName)
+    {
+        try
+        {
+            File.Delete(Path.Combine(_options.FinalPath, Path.GetFileName(fileName)));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Write-only stream that only hashes what is written (verification without a temp copy).</summary>
+    private sealed class HashingSink(IncrementalHash hash) : Stream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer) => hash.AppendData(buffer);
+        public override void Write(byte[] buffer, int offset, int count) => hash.AppendData(buffer, offset, count);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     /// <summary>Limits for reading our own containers: no output cap (size comes from the DB row).</summary>
@@ -667,8 +822,9 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
             }
 
             // Unbuffered: callers read with their own buffers (download copy loop, 4-byte signature check).
+            // FileShare.Delete: the compression worker may replace this file while a download reads it.
             return Task.FromResult<Stream?>(new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.Read, bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan));
+                FileShare.Read | FileShare.Delete, bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan));
         }
         catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
