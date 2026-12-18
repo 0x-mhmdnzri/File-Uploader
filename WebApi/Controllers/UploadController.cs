@@ -5,6 +5,8 @@ using System.IO.Hashing;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
+using WebApi.Domain;
 using WebApi.Infrastructure;
 using WebApi.Interfaces;
 using WebApi.Storages;
@@ -265,8 +267,29 @@ public class UploadController : ControllerBase
         if (session is null)
             return NotFound();
 
+        var head = UploadSessionHead.From(session);
+        EntityTagHeaderValue etag;
+
+        // Only Pending sessions gain parts, so other states validate without listing storage.
+        if (head.Status != UploadStatus.Pending)
+        {
+            etag = StatusETag(head, receivedCount: null);
+            SetStatusHeaders(head, etag, receivedCount: null);
+            if (IsNotModified(etag, lastModified: null))
+                return StatusCode(StatusCodes.Status304NotModified);
+        }
+
         var onDisk = await _storage.GetExistingChunkIndexesAsync(uploadId, ct);
-        var received = onDisk.OrderBy(x => x).ToArray();
+        var received = onDisk.ToArray();
+        Array.Sort(received);
+
+        if (head.Status == UploadStatus.Pending)
+        {
+            etag = StatusETag(head, received.Length);
+            SetStatusHeaders(head, etag, received.Length);
+            if (IsNotModified(etag, lastModified: null))
+                return StatusCode(StatusCodes.Status304NotModified);
+        }
 
         return Ok(new
         {
@@ -287,22 +310,108 @@ public class UploadController : ControllerBase
         });
     }
 
-    [HttpGet("{uploadId:guid}/content")]
-    public async Task<IActionResult> Content([FromRoute] Guid uploadId, CancellationToken ct = default)
+    /// <summary>
+    /// Status headers only: one projected row read, no JSON body. Storage is listed only while
+    /// Pending (for X-Upload-Received-Count and the ETag). Poll this while the server merges.
+    /// </summary>
+    [HttpHead("{uploadId:guid}/status")]
+    public async Task<IActionResult> StatusHead(
+        [FromRoute] Guid uploadId,
+        CancellationToken ct = default)
     {
-        var session = await _service.GetStatusAsync(uploadId, ct);
-        if (session?.Status != WebApi.Domain.UploadStatus.Completed || string.IsNullOrEmpty(session.FinalFileName))
+        var head = await _service.GetHeadAsync(uploadId, ct);
+        if (head is null)
             return NotFound();
 
-        var stream = await _storage.OpenFinalFileAsync(session.FinalFileName, ct);
+        int? receivedCount = head.Status == UploadStatus.Pending
+            ? (await _storage.GetExistingChunkIndexesAsync(uploadId, ct)).Count
+            : null;
+
+        var etag = StatusETag(head, receivedCount);
+        SetStatusHeaders(head, etag, receivedCount);
+        return IsNotModified(etag, lastModified: null)
+            ? StatusCode(StatusCodes.Status304NotModified)
+            : Ok();
+    }
+
+    [HttpGet("{uploadId:guid}/content")]
+    public Task<IActionResult> Content([FromRoute] Guid uploadId, CancellationToken ct = default) =>
+        ServeContentAsync(uploadId, headOnly: false, ct);
+
+    /// <summary>Size, type and validators of the final file without opening it.</summary>
+    [HttpHead("{uploadId:guid}/content")]
+    public Task<IActionResult> ContentHead([FromRoute] Guid uploadId, CancellationToken ct = default) =>
+        ServeContentAsync(uploadId, headOnly: true, ct);
+
+    private async Task<IActionResult> ServeContentAsync(Guid uploadId, bool headOnly, CancellationToken ct)
+    {
+        var head = await _service.GetHeadAsync(uploadId, ct);
+        if (head?.Status != UploadStatus.Completed || string.IsNullOrEmpty(head.FinalFileName))
+            return NotFound();
+
+        // Completed content never changes, so its SHA-256 (or the upload id) is a strong validator.
+        var etag = new EntityTagHeaderValue(
+            $"\"{(string.IsNullOrEmpty(head.Checksum) ? uploadId.ToString("N") : head.Checksum)}\"");
+        DateTimeOffset? lastModified = head.CompletedAt is { } completed
+            ? new DateTimeOffset(DateTime.SpecifyKind(completed, DateTimeKind.Utc)) // SQLite returns Kind=Unspecified
+            : null;
+        ContentTypes.TryGetContentType(head.FinalFileName, out var mediaType);
+        mediaType ??= "application/octet-stream";
+
+        Response.Headers.ETag = etag.ToString();
+        if (lastModified is { } lm)
+            Response.GetTypedHeaders().LastModified = lm;
+        Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+        Response.Headers.AcceptRanges = "bytes";
+        Response.Headers.XContentTypeOptions = "nosniff";
+        Response.Headers.ContentSecurityPolicy = "sandbox";
+
+        // Answer revalidation before touching storage.
+        if (IsNotModified(etag, lastModified))
+            return StatusCode(StatusCodes.Status304NotModified);
+
+        if (headOnly)
+        {
+            Response.ContentType = mediaType;
+            Response.ContentLength = head.TotalSize;
+            return new EmptyResult();
+        }
+
+        var stream = await _storage.OpenFinalFileAsync(head.FinalFileName, ct);
         if (stream is null)
             return NotFound();
 
-        ContentTypes.TryGetContentType(session.FinalFileName, out var mediaType);
-        Response.Headers["X-Content-Type-Options"] = "nosniff";
-        Response.Headers["Content-Security-Policy"] = "sandbox";
-        Response.Headers.ContentLength = session.TotalSize;
-        return File(stream, mediaType ?? "application/octet-stream");
+        // Range / If-Range give resumable downloads (206) instead of re-sending the whole file.
+        return File(stream, mediaType, lastModified, etag, enableRangeProcessing: true);
+    }
+
+    private static EntityTagHeaderValue StatusETag(UploadSessionHead head, int? receivedCount)
+    {
+        // Every status transition bumps Version; while Pending the part count is what changes.
+        var tag = receivedCount is int count ? $"p{head.Version}.{count}" : $"s{head.Version}";
+        return new EntityTagHeaderValue($"\"{tag}.{(head.IsExpired() ? 1 : 0)}\"", isWeak: true);
+    }
+
+    private void SetStatusHeaders(UploadSessionHead head, EntityTagHeaderValue etag, int? receivedCount)
+    {
+        Response.Headers.ETag = etag.ToString();
+        Response.Headers.CacheControl = "no-cache"; // store, but revalidate every time
+        Response.Headers["X-Upload-Status"] = head.Status.ToString();
+        if (receivedCount is int count)
+            Response.Headers["X-Upload-Received-Count"] = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private bool IsNotModified(EntityTagHeaderValue etag, DateTimeOffset? lastModified)
+    {
+        var request = Request.GetTypedHeaders();
+        // If-None-Match wins over If-Modified-Since (RFC 9110 §13.1.3); GET/HEAD use weak comparison.
+        if (request.IfNoneMatch is { Count: > 0 } candidates)
+            return candidates.Any(c => c.Equals(EntityTagHeaderValue.Any) || c.Compare(etag, useStrongComparison: false));
+
+        if (lastModified is { } lm && request.IfModifiedSince is { } since)
+            return lm.AddTicks(-(lm.Ticks % TimeSpan.TicksPerSecond)) <= since;
+
+        return false;
     }
 
     private sealed class CompleteRequest

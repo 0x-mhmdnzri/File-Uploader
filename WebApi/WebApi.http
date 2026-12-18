@@ -4,3 +4,20 @@ GET {{WebApi_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+
+@uploadId = 00000000000000000000000000000000
+
+### Poll status with headers only (X-Upload-Status, ETag)
+HEAD {{WebApi_HostAddress}}/api/uploads/{{uploadId}}/status
+
+### Revalidate status: 304 and no body while unchanged (paste the ETag from above)
+GET {{WebApi_HostAddress}}/api/uploads/{{uploadId}}/status
+If-None-Match: W/"s1.0"
+
+### Size, type and validators of the final file without downloading it
+HEAD {{WebApi_HostAddress}}/api/uploads/{{uploadId}}/content
+
+### Resume a download from byte 1048576, only if the content is unchanged
+GET {{WebApi_HostAddress}}/api/uploads/{{uploadId}}/content
+Range: bytes=1048576-
+If-Range: "<sha256 from ETag>"

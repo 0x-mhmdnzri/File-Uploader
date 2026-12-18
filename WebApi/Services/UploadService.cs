@@ -508,6 +508,9 @@ public class UploadService : IUploadService
         return session;
     }
 
+    public Task<UploadSessionHead?> GetHeadAsync(Guid uploadId, CancellationToken ct = default) =>
+        _repo.GetHeadAsync(uploadId, ct);
+
     private async Task EnforceQuotaAsync(long totalSize, string? clientIp, CancellationToken ct)
     {
         if (_options.MaxTotalStoredBytes > 0)

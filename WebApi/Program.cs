@@ -284,6 +284,8 @@ try
 
     // Dev: any localhost / 127.0.0.1 origin (Rider may use random ports).
     // Prod: tighten WithOrigins to real frontends only.
+    // Validators and status headers must be readable by the browser client on another origin.
+    string[] exposedHeaders = ["ETag", "X-Upload-Status", "X-Upload-Received-Count", "Accept-Ranges", "Content-Range", "Location"];
     builder.Services.AddCors(options =>
     {
         options.AddPolicy("AllowFrontend", policy =>
@@ -306,6 +308,9 @@ try
                     })
                     .AllowAnyHeader()
                     .AllowAnyMethod()
+                    .WithExposedHeaders(exposedHeaders)
+                    // Cache preflights so repeated status polls do not pay an extra OPTIONS round trip.
+                    .SetPreflightMaxAge(TimeSpan.FromHours(1))
                     .AllowCredentials();
             }
             else
@@ -316,6 +321,9 @@ try
                         "https://localhost:7097")
                     .AllowAnyHeader()
                     .AllowAnyMethod()
+                    .WithExposedHeaders(exposedHeaders)
+                    // Cache preflights so repeated status polls do not pay an extra OPTIONS round trip.
+                    .SetPreflightMaxAge(TimeSpan.FromHours(1))
                     .AllowCredentials();
             }
         });

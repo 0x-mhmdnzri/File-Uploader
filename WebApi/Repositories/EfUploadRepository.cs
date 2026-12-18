@@ -26,6 +26,15 @@ public class EfUploadRepository : IUploadRepository
         return _db.UploadSessions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
     }
 
+    public Task<UploadSessionHead?> GetHeadAsync(Guid id, CancellationToken ct = default)
+    {
+        return _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Id == id)
+            .Select(x => new UploadSessionHead(
+                x.Status, x.Version, x.TotalSize, x.FinalFileName, x.Checksum, x.CompletedAt, x.ExpiresAt))
+            .FirstOrDefaultAsync(ct);
+    }
+
     public async Task UpdateAsync(UploadSession session, CancellationToken ct = default)
     {
         var tracked = await _db.UploadSessions.AsTracking().FirstOrDefaultAsync(x => x.Id == session.Id, ct)

@@ -382,23 +382,23 @@ window.uploaderInit = function (apiBase, apiKey) {
         return body;
     }
 
-    /** Poll /status until Completed / Failed or timeout (perf 3.4) */
+    /** Poll HEAD /status (headers only) until Completed / Failed, then GET the body once (perf 3.4) */
     async function waitForComplete(uploadId, timeoutMs = 30 * 60 * 1000) {
         const start = Date.now();
         let attempt = 0;
         while (Date.now() - start < timeoutMs) {
             if (cancelRequested) throw new Error('Cancelled while waiting for server merge');
-            const st = await apiStatus(uploadId);
-            if (!st) throw new Error('Session disappeared while completing');
-            if (st.status === 'Completed') return st;
-            if (st.status === 'Failed' || st.status === 'Aborted') {
-                throw new Error(`Server finished with status ${st.status}`);
+            const status = await apiStatusHead(uploadId);
+            if (!status) throw new Error('Session disappeared while completing');
+            if (status === 'Completed') return (await apiStatus(uploadId)) || { status };
+            if (status === 'Failed' || status === 'Aborted') {
+                throw new Error(`Server finished with status ${status}`);
             }
             // Completing or still Pending
             attempt++;
-            const msg = st.status === 'Completing'
+            const msg = status === 'Completing'
                 ? `Server merging & verifying… (${Math.floor((Date.now() - start) / 1000)}s)`
-                : `Waiting for server (${st.status})…`;
+                : `Waiting for server (${status})…`;
             setStatus(msg);
             setProgress(99, 'Server merge...');
             await new Promise(r => setTimeout(r, Math.min(2000, 400 + attempt * 100)));
@@ -411,6 +411,17 @@ window.uploaderInit = function (apiBase, apiKey) {
             method: 'DELETE',
             headers: authHeaders()
         });
+    }
+
+    /** Status from the X-Upload-Status header; no JSON body is transferred. */
+    async function apiStatusHead(uploadId) {
+        const r = await fetch(`${apiBase}/api/uploads/${uploadId}/status`, {
+            method: 'HEAD',
+            headers: authHeaders()
+        });
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error('status failed: ' + r.status);
+        return r.headers.get('X-Upload-Status');
     }
 
     async function apiStatus(uploadId) {

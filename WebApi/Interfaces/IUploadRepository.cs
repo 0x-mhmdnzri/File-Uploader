@@ -6,6 +6,10 @@ public interface IUploadRepository
 {
     Task AddAsync(UploadSession session, CancellationToken ct = default);
     Task<UploadSession?> GetAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>Only the columns HTTP headers need. Stores that cannot project fall back to the full row.</summary>
+    async Task<UploadSessionHead?> GetHeadAsync(Guid id, CancellationToken ct = default) =>
+        await GetAsync(id, ct) is { } session ? UploadSessionHead.From(session) : null;
     Task UpdateAsync(UploadSession session, CancellationToken ct = default);
     Task DeleteAsync(UploadSession session, CancellationToken ct = default);
 

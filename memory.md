@@ -8,7 +8,8 @@
 - **دریافت chunk.** `PUT .../chunk/{index}` نشست و شماره بخش را بررسی می‌کند، stream درخواست را به provider می‌سپارد و فقط شمارنده متریک را به‌روز می‌کند. کنترلر بسته به مسیر درخواست از decompression، CRC و `PipeReader` استفاده می‌کند. storage تنها مرجع وجود بخش‌هاست.
 - **نهایی‌سازی.** `POST .../complete` به `UploadService.CompleteAsync` می‌رسد. ریپازیتوری با CAS نشست را از `Pending` به `Completing` می‌برد. job وارد `ChannelCompleteJobQueue` می‌شود. `CompleteBackgroundService` job را می‌خواند و در scope جداگانه `ProcessCompleteJobAsync` را اجرا می‌کند. سرویس بخش‌ها را بررسی و ادغام می‌کند، اندازه و checksum را طبق سیاست بررسی می‌کند، سپس وضعیت نهایی را با CAS ثبت می‌کند. کلاینت نتیجه را با status دنبال می‌کند.
 - **لغو و انقضا.** `DELETE /api/uploads/{uploadId}` مسیر abort را صدا می‌زند. `OrphanCleanupService` نشست‌های منقضی را پیدا می‌کند و فقط برنده CAS اقدام به حذف بخش‌ها می‌کند. بازیابی نشست‌های گیرکرده در `Completing` به انقضا و cleanup متکی است.
-- **دانلود.** `GET .../content` وضعیت نشست را می‌خواند و فایل نهایی را از `IFileStorage.OpenFinalFileAsync` باز می‌کند. قرارداد پاسخ‌ها و هدرها در [CLIENT-CONTRACT.md](docs/CLIENT-CONTRACT.md) است.
+- **دانلود.** `GET .../content` فقط ستون‌های لازم برای هدر (`UploadSessionHead`) را می‌خواند، `ETag` و `Last-Modified` را می‌سازد و اگر `If-None-Match` یا `If-Modified-Since` برقرار باشد پیش از بازکردن فایل `304` برمی‌گرداند. در غیر این صورت فایل را از `IFileStorage.OpenFinalFileAsync` با پشتیبانی `Range` می‌فرستد. `HEAD .../content` همین هدرها را بدون بازکردن فایل می‌دهد.
+- **وضعیت با هدر.** `HEAD .../status` وضعیت را در `X-Upload-Status` برمی‌گرداند و فقط برای نشست Pending پوشه بخش‌ها را می‌شمارد. `GET .../status` با `If-None-Match` در حالت‌های غیر Pending بدون فهرست‌کردن storage پاسخ `304` می‌دهد. upload.js هنگام complete با HEAD نظرسنجی می‌کند. قرارداد پاسخ‌ها و هدرها در [CLIENT-CONTRACT.md](docs/CLIENT-CONTRACT.md) است.
 - **رویداد.** publisher رویداد دامنه را به envelope تبدیل می‌کند و در کانال می‌گذارد. dispatcher آن را به handlerهای logging، webhook و RabbitMQ می‌دهد. صف complete و event bus در حافظه همان پردازه‌اند. دیتابیس مالک وضعیت پایدار نشست است.
 - **انتخاب زیرساخت.** `Program.cs` به‌صورت پیش‌فرض SQLite و FileSystem را انتخاب می‌کند. PostgreSQL و S3 گزینه‌های پیکربندی هستند. فعال‌کردن BlobNodes مسیر ذخیره‌سازی را به adapter مربوط می‌برد. وجود connection string Redis پیاده‌سازی cache را عوض می‌کند. multi-instance به CAS دیتابیس مشترک و قابلیت دسترسی نمونه‌ها به داده‌های موردنیاز وابسته است.
 
@@ -59,6 +60,7 @@
 | `WebApi/Data/Migrations/20260815140000_AddContentFingerprint.cs` | migration اضافه‌کردن fingerprint محتوا و پشتیبانی جست‌وجوی آن. |
 | `WebApi/Data/Migrations/AppDbContextModelSnapshot.cs` | snapshot مدل برای محاسبه تغییر migration بعدی. |
 | `WebApi/Domain/UploadSession.cs` | metadata نشست، اندازه، شمار بخش‌ها، وضعیت، تاریخ‌ها و شناسه فایل نهایی. |
+| `WebApi/Domain/UploadSessionHead.cs` | projection ستون‌های لازم برای HEAD و GET شرطی: وضعیت، نسخه، اندازه، نام فایل نهایی، checksum و زمان‌ها. |
 | `WebApi/Domain/UploadStatus.cs` | مقادیر پایدار وضعیت Pending، Completing، Completed، Expired، Aborted و Failed. |
 | `WebApi/Domain/InitiateResult.cs` | نتیجه ایجاد یا استفاده از نشست موجود. |
 | `WebApi/Domain/CompleteResult.cs` | نتیجه هماهنگی complete برای ترجمه به پاسخ HTTP. |
