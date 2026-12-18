@@ -40,24 +40,33 @@ try
         builder.Configuration.AddCommandLine(appArgs);
     }
 
-    builder.Host.UseSerilog((context, services, configuration) => configuration
-        .ReadFrom.Configuration(context.Configuration)
-        .ReadFrom.Services(services)
-        .Enrich.FromLogContext()
-        .Enrich.WithProperty("Application", "FileUploader.WebApi")
-        // Async wrappers keep hot-path threads off disk IO (perf 5.3)
-        .WriteTo.Async(a => a.Console())
-        .WriteTo.Async(a => a.File(
-            path: "logs/uploader-.log",
-            rollingInterval: RollingInterval.Day,
-            retainedFileCountLimit: 14,
-            shared: true))
-        .WriteTo.Async(a => a.File(
-            path: "logs/audit-.log",
-            rollingInterval: RollingInterval.Day,
-            retainedFileCountLimit: 30,
-            shared: true,
-            restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Information)));
+    builder.Host.UseSerilog((context, services, configuration) =>
+    {
+        configuration
+            .ReadFrom.Configuration(context.Configuration)
+            .ReadFrom.Services(services)
+            .Enrich.FromLogContext()
+            .Enrich.WithProperty("Application", "FileUploader.WebApi")
+            // Async wrappers keep hot-path threads off disk IO (perf 5.3)
+            .WriteTo.Async(a => a.Console());
+
+        // Containers log to stdout only (Logging:FileSinks=false): no extra disk IO or buffers.
+        if (context.Configuration.GetValue("Logging:FileSinks", true))
+        {
+            configuration
+                .WriteTo.Async(a => a.File(
+                    path: "logs/uploader-.log",
+                    rollingInterval: RollingInterval.Day,
+                    retainedFileCountLimit: 14,
+                    shared: true))
+                .WriteTo.Async(a => a.File(
+                    path: "logs/audit-.log",
+                    rollingInterval: RollingInterval.Day,
+                    retainedFileCountLimit: 30,
+                    shared: true,
+                    restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Information));
+        }
+    });
 
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
@@ -219,11 +228,9 @@ try
             return ConnectionMultiplexer.Connect(options);
         });
         builder.Services.AddSingleton<ISessionCache, RedisSessionCache>();
-        builder.Services.AddSingleton<IReceivedChunkCache, RedisReceivedChunkCache>();
     }
     else
     {
-        builder.Services.AddSingleton<IReceivedChunkCache, ReceivedChunkCache>();
         builder.Services.AddSingleton<ISessionCache>(sp =>
         {
             var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebApi.Storages.StorageOptions>>().Value;

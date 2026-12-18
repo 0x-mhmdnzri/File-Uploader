@@ -5,7 +5,7 @@
 ## جریان‌های اجرایی
 
 - **شروع و ازسرگیری.** مرورگر `POST /api/uploads/initiate` را فراخوانی می‌کند. کنترلر ورودی را به `UploadService.InitiateAsync` می‌دهد. سرویس سهمیه، metadata نشست و dedupe را بررسی می‌کند. dedupe از checksum یا fingerprint همراه اندازه به‌عنوان معیار جست‌وجو استفاده می‌کند و پیش از بازگرداندن نتیجه، وجود خروجی را در storage می‌سنجد. resume اطلاعات محلی را با `GET .../status` تطبیق می‌دهد.
-- **دریافت chunk.** `PUT .../chunk/{index}` نشست و شماره بخش را بررسی می‌کند، stream درخواست را به provider می‌سپارد و دریافت بخش را در cache ثبت می‌کند. کنترلر بسته به مسیر درخواست از decompression، CRC و `PipeReader` استفاده می‌کند. کش برای سرعت است و storage مرجع وجود بخش‌هاست.
+- **دریافت chunk.** `PUT .../chunk/{index}` نشست و شماره بخش را بررسی می‌کند، stream درخواست را به provider می‌سپارد و فقط شمارنده متریک را به‌روز می‌کند. کنترلر بسته به مسیر درخواست از decompression، CRC و `PipeReader` استفاده می‌کند. storage تنها مرجع وجود بخش‌هاست.
 - **نهایی‌سازی.** `POST .../complete` به `UploadService.CompleteAsync` می‌رسد. ریپازیتوری با CAS نشست را از `Pending` به `Completing` می‌برد. job وارد `ChannelCompleteJobQueue` می‌شود. `CompleteBackgroundService` job را می‌خواند و در scope جداگانه `ProcessCompleteJobAsync` را اجرا می‌کند. سرویس بخش‌ها را بررسی و ادغام می‌کند، اندازه و checksum را طبق سیاست بررسی می‌کند، سپس وضعیت نهایی را با CAS ثبت می‌کند. کلاینت نتیجه را با status دنبال می‌کند.
 - **لغو و انقضا.** `DELETE /api/uploads/{uploadId}` مسیر abort را صدا می‌زند. `OrphanCleanupService` نشست‌های منقضی را پیدا می‌کند و فقط برنده CAS اقدام به حذف بخش‌ها می‌کند. بازیابی نشست‌های گیرکرده در `Completing` به انقضا و cleanup متکی است.
 - **دانلود.** `GET .../content` وضعیت نشست را می‌خواند و فایل نهایی را از `IFileStorage.OpenFinalFileAsync` باز می‌کند. قرارداد پاسخ‌ها و هدرها در [CLIENT-CONTRACT.md](docs/CLIENT-CONTRACT.md) است.
@@ -48,9 +48,7 @@
 | `WebApi/BackgroundServices/CompleteBackgroundService.cs` | مصرف job، ساخت scope و واگذاری پردازش به سرویس آپلود. |
 | `WebApi/BackgroundServices/OrphanCleanupService.cs` | یافتن نشست منقضی و پاک‌سازی داده موقت پس از دریافت مالکیت CAS. |
 | `WebApi/Services/SessionCache.cs` | cache محلی snapshot نشست با TTL. |
-| `WebApi/Services/ReceivedChunkCache.cs` | cache محلی شاخص chunkهای دریافت‌شده. |
 | `WebApi/Services/RedisSessionCache.cs` | cache اشتراکی snapshot نشست با Redis. |
-| `WebApi/Services/RedisReceivedChunkCache.cs` | ثبت و خواندن شاخص بخش‌های دریافت‌شده در Redis. |
 | `WebApi/Repositories/MongoUploadRepository.cs` | ???????? ?????????? CAS ??????? ? import ?? SQL. |
 | `WebApi/Repositories/EfUploadRepository.cs` | پرس‌وجوی نشست، تجمیع سهمیه، dedupe و به‌روزرسانی شرطی وضعیت در دیتابیس. |
 | `WebApi/Repositories/InMemoryUploadRepository.cs` | پیاده‌سازی حافظه‌ای قرارداد repository و CAS برای تست و اجرای بدون EF. |
@@ -77,7 +75,6 @@
 | `WebApi/Interfaces/IFileStorage.cs` | قرارداد نوشتن، حذف، بررسی و ادغام بخش‌ها و بازکردن خروجی نهایی. |
 | `WebApi/Interfaces/IBlobNodeClient.cs` | قرارداد object I/O، compose و health گره‌های blob. |
 | `WebApi/Interfaces/IFileHasher.cs` | قرارداد SHA-256 روی stream یا مسیر فایل. |
-| `WebApi/Interfaces/IReceivedChunkCache.cs` | قرارداد cache نشانگرهای دریافت بخش. |
 | `WebApi/Interfaces/ISessionCache.cs` | قرارداد cache وضعیت نشست و invalidation. |
 | `WebApi/Interfaces/IUploadEventHandler.cs` | قرارداد مصرف رویداد توسط handler. |
 | `WebApi/Interfaces/IUploadEventPublisher.cs` | قرارداد انتشار رویدادهای آپلود. |
@@ -154,7 +151,8 @@
 | --- | --- |
 | `FileUploader.sln` | ورودی solution برای IDE و ابزارهای dotnet. |
 | `.dockerignore` | ??? ?????????? ???? ? ???? ????? ?? Docker build context. |
-| `Dockerfile` | ساخت و بسته‌بندی image سرویس API. |
+| `Dockerfile` | ساخت image سرویس API؛ مرحله `slim` (chiseled، non-root، SQLite، Workstation GC، لاگ فقط stdout) و مرحله پیش‌فرض `final` برای Compose چندنمونه‌ای و CI. |
+| `docker-compose.yml` | اجرای تک‌نمونه با کمترین منابع: target `slim`، محدودیت CPU و حافظه، root فقط‌خواندنی و volume داده. |
 | `docker-compose.multi.yml` | آزمایش چند API با زیرساخت و ذخیره‌سازی مشترک. |
 | `.github/workflows/proofs.yml` | اجرای بررسی‌های خودکار پروژه در GitHub Actions. |
 | `.gitignore` | قواعد خروج فایل‌های محلی و تولیدی از tracking. |
@@ -163,6 +161,7 @@
 | `skills-lock.json` | ثبت منابع و نسخه نصب مهارت‌ها. |
 | `tests/WebApi.Tests/WebApi.Tests.csproj` | پروژه xUnit و وابستگی به API. |
 | `tests/WebApi.Tests/CasCoordinationTests.cs` | آزمون complete، رقابت CAS، abort، انقضا و نشست Completing گیرکرده. |
+| `tests/WebApi.Tests/MemoryPathTests.cs` | آزمون برابری fingerprint جریانی با تعریف مرجع، مقایسه hex بدون تخصیص، پاک‌سازی SessionCache و نوشتن chunk از خواندن‌های کوچک. |
 | `tools/StorageBench/StorageBench.csproj` | پروژه خط فرمان benchmark ذخیره‌سازی. |
 | `tools/StorageBench/Program.cs` | اجرای سنجش مسیرهای storage با پارامترهای benchmark. |
 | `tools/proofs/http-proofs.sh` | بررسی رفتار HTTP against API در حال اجرا. |

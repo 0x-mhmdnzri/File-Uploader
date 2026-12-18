@@ -1,4 +1,7 @@
-﻿WebApi/appsettings.Local.json
+﻿# The image only needs WebApi/. Keep the build context small (.git, graphify-out, docs, tests).
+*
+!WebApi/
+WebApi/appsettings.Local.json
 WebApi/bin
 WebApi/obj
 WebApi/logs

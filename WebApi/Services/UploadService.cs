@@ -16,7 +16,6 @@ public class UploadService : IUploadService
     private readonly IUploadRepository _repo;
     private readonly IFileStorage _storage;
     private readonly IUploadEventPublisher _events;
-    private readonly IReceivedChunkCache _receivedCache;
     private readonly ISessionCache _sessionCache;
     private readonly IAuditLogger _audit;
     private readonly StorageOptions _options;
@@ -28,7 +27,6 @@ public class UploadService : IUploadService
         IUploadRepository repo,
         IFileStorage storage,
         IUploadEventPublisher events,
-        IReceivedChunkCache receivedCache,
         ISessionCache sessionCache,
         IAuditLogger audit,
         IOptions<StorageOptions> options,
@@ -39,7 +37,6 @@ public class UploadService : IUploadService
         _repo = repo;
         _storage = storage;
         _events = events;
-        _receivedCache = receivedCache;
         _sessionCache = sessionCache;
         _audit = audit;
         _options = options.Value;
@@ -151,7 +148,6 @@ public class UploadService : IUploadService
         // Pre-create part directory so the first chunk PUT avoids mkdir on the hot path (perf 2.4)
         await _storage.EnsureSessionDirectoriesAsync(session.Id, ct);
 
-        _receivedCache.GetOrCreate(session.Id);
         _sessionCache.Set(session);
         _metrics.RecordInitiated();
 
@@ -186,7 +182,6 @@ public class UploadService : IUploadService
 
     public Task MarkChunkReceivedAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
     {
-        _receivedCache.Mark(uploadId, chunkIndex);
         _metrics.RecordChunkUploaded();
         return Task.CompletedTask;
     }
@@ -297,7 +292,6 @@ public class UploadService : IUploadService
         {
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             var sample = missing.OrderBy(x => x).Take(20).ToArray();
             _logger.LogWarning(
@@ -312,7 +306,6 @@ public class UploadService : IUploadService
         {
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _logger.LogWarning(
                 "Complete job {UploadId}: size mismatch expected={Expected} got={Got}",
@@ -355,7 +348,6 @@ public class UploadService : IUploadService
             _logger.LogError(ex, "Merge failed for upload {UploadId}", uploadId);
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _audit.UploadFailed(uploadId, session.FileName, "merge_failed", session.ClientIp);
             await SafePublishFailedAsync(session, "merge_failed", ct);
@@ -374,7 +366,6 @@ public class UploadService : IUploadService
 
             await _repo.TryFailCompleteAsync(uploadId, actualChecksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _audit.UploadFailed(uploadId, session.FileName, reason, session.ClientIp);
             await SafePublishFailedAsync(session, reason, ct);
@@ -417,7 +408,6 @@ public class UploadService : IUploadService
         }
 
         _metrics.RecordCompleted(session.TotalSize);
-        _receivedCache.Remove(uploadId);
         _sessionCache.Remove(uploadId);
 
         session.Status = UploadStatus.Completed;
@@ -490,7 +480,6 @@ public class UploadService : IUploadService
         }
 
         await _storage.DeleteTempFolderAsync(uploadId, ct);
-        _receivedCache.Remove(uploadId);
         _sessionCache.Remove(uploadId);
         _metrics.RecordAborted();
 

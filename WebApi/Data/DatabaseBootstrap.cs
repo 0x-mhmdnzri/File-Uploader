@@ -45,6 +45,12 @@ public static class DatabaseBootstrap
                 "Failed to create UploadSessions table. Delete uploads.db and restart, or run: dotnet ef database update --project WebApi");
         }
 
+        if (db.Database.IsSqlite())
+        {
+            // WAL lets status reads proceed while a CAS update writes. Needs a local (non-network) volume.
+            await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct);
+        }
+
         logger.LogInformation("Database schema ready (UploadSessions present)");
     }
 

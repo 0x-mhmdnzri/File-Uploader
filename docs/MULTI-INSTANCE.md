@@ -256,14 +256,13 @@ Indexes used by CAS / status (see `AppDbContext`):
 
 ## Optional Redis caches (perf 4.4)
 
-When `Redis:ConnectionString` is non-empty, `ISessionCache` and `IReceivedChunkCache` use Redis so all API nodes share hot-path hints. Disk remains the source of truth at complete.
+When `Redis:ConnectionString` is non-empty, `ISessionCache` uses Redis so all API nodes share hot-path hints. Disk remains the source of truth at complete.
 
 ```json
 "Redis": {
   "ConnectionString": "localhost:6379",
   "KeyPrefix": "fu:",
-  "SessionTtlSeconds": 60,
-  "ReceivedChunksTtlSeconds": 600
+  "SessionTtlSeconds": 60
 }
 ```
 

@@ -76,6 +76,7 @@ Key knobs already present in `StorageOptions`:
 
 - [x] **2.3 Stronger part-existence cache**  
   Improve `IReceivedChunkCache` hit-rate / TTL; consider a short-lived `ConcurrentDictionary` with sliding expiration.  
+  *Removed later:* the cache was written per chunk but never read (status and complete list parts in storage); it held ~76 KB per 1280-part upload.  
   *Effort: low · Risk: low*
 
 - [x] **2.4 Pre-create part directory on Initiate**  
@@ -119,7 +120,7 @@ Key knobs already present in `StorageOptions`:
   Connection pool size, prepared statements, indexes on `(Status, Version)`, `ExecuteUpdateAsync` cost.  
   *Effort: low–medium · Risk: low*
 
-- [x] **4.4 Optional Redis for SessionCache / ReceivedChunkCache** — enabled when Redis:ConnectionString is set  
+- [x] **4.4 Optional Redis for SessionCache** (ReceivedChunkCache removed: written, never read) — enabled when Redis:ConnectionString is set  
   Only when multi-instance is enabled and in-memory cache becomes a problem.  
   *Effort: medium · Risk: medium*
 

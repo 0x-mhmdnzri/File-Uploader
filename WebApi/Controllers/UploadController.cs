@@ -15,6 +15,9 @@ namespace WebApi.Controllers;
 [Route("api/uploads")]
 public class UploadController : ControllerBase
 {
+    // Read-only after construction, so one instance is safe to share across requests.
+    private static readonly Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider ContentTypes = new();
+
     private readonly IUploadService _service;
     private readonly IUploadMetrics? _metrics;
     private readonly IFileStorage _storage;
@@ -130,24 +133,26 @@ public class UploadController : ControllerBase
             Crc32? crc = needCrc ? new Crc32() : null;
             using var sha = needSha ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
 
+            // Digests stay on the stack; hex strings are built only for the mismatch message.
             void ValidateChecksum()
             {
                 if (crc is not null)
                 {
-                    var actual = Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
-                    if (!ChunkCrc32.EqualsHex(expectedCrc, actual))
-                        throw new InvalidOperationException($"Chunk CRC32 mismatch. Expected {expectedCrc}, got {actual}.");
+                    Span<byte> actual = stackalloc byte[4];
+                    crc.GetCurrentHash(actual);
+                    if (!ChunkCrc32.HexEquals(ChunkCrc32.TrimPrefix(expectedCrc, "0x"), actual))
+                        throw new InvalidOperationException(
+                            $"Chunk CRC32 mismatch. Expected {expectedCrc}, got {Convert.ToHexStringLower(actual)}.");
                 }
 
                 if (sha is not null)
                 {
-                    var actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-                    var expected = expectedSha.Trim().ToLowerInvariant();
-                    if (expected.StartsWith("sha256:"))
-                        expected = expected["sha256:".Length..];
-
-                    if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException($"Chunk SHA-256 mismatch. Expected {expected}, got {actual}.");
+                    Span<byte> actual = stackalloc byte[32];
+                    sha.GetHashAndReset(actual);
+                    var expected = ChunkCrc32.TrimPrefix(expectedSha, "sha256:");
+                    if (!ChunkCrc32.HexEquals(expected, actual))
+                        throw new InvalidOperationException(
+                            $"Chunk SHA-256 mismatch. Expected {expected.ToString().ToLowerInvariant()}, got {Convert.ToHexStringLower(actual)}.");
                 }
             }
 
@@ -293,8 +298,7 @@ public class UploadController : ControllerBase
         if (stream is null)
             return NotFound();
 
-        var types = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
-        types.TryGetContentType(session.FinalFileName, out var mediaType);
+        ContentTypes.TryGetContentType(session.FinalFileName, out var mediaType);
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         Response.Headers["Content-Security-Policy"] = "sandbox";
         Response.Headers.ContentLength = session.TotalSize;

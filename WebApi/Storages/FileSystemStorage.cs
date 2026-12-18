@@ -124,16 +124,19 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
             var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
             try
             {
+                // bufferSize 0: the pooled buffer below is the only buffer. A FileStream buffer
+                // would allocate a fresh 1 MiB LOH array per chunk because body reads are small.
                 await using var fs = new FileStream(
                     filePath,
                     FileMode.Create,
                     FileAccess.Write,
                     FileShare.None,
-                    bufferSize: BufferSize,
+                    bufferSize: 0,
                     options: FileOptions.Asynchronous | FileOptions.SequentialScan);
 
                 int read;
-                while ((read = await data.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
+                while ((read = await data.ReadAtLeastAsync(buffer.AsMemory(0, BufferSize), BufferSize,
+                           throwOnEndOfStream: false, ct).ConfigureAwait(false)) > 0)
                 {
                     if (expectedSize is long limit && fs.Position + read > limit)
                         throw new InvalidOperationException($"Chunk exceeds its expected size of {limit} bytes.");
@@ -458,8 +461,9 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         var path = Path.Combine(_options.FinalPath, Path.GetFileName(fileName));
         try
         {
+            // Unbuffered: callers read with their own buffers (download copy loop, 4-byte signature check).
             return Task.FromResult<Stream?>(new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.Read, BufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan));
+                FileShare.Read, bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan));
         }
         catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
