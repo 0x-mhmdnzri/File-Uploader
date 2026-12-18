@@ -3,9 +3,11 @@
 A from-scratch lossless compression library for .NET 10 (`Compressor.Core`, no dependencies), built
 to compress files stored by the File-Uploader service and decompress them when they are served.
 
-> **Status: Phase 0 (scaffold).** Only the `stored` codec exists. Every other codec below is planned,
-> not implemented. No ratio or speed figure appears in this repository until it has been measured;
-> see [docs/RESULTS.md](docs/RESULTS.md).
+> **Status: Phase 1 + container.** Implemented: `stored`, `rle`, `huffman`, `lzss`, `deflate` (with
+> gzip/zlib wrappers, interoperable with zlib/System.IO.Compression) and the `.cmpz` container with
+> auto mode and random access. The File-Uploader WebApi stores uploads as `.cmpz`. Later phases (range
+> coder, FSE, BWT, LZMA-class, PPM, context mixing, BT4 match finder, dedup/FastCDC) are not
+> implemented yet. Measured figures: [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Quick start
 
@@ -18,12 +20,20 @@ to compress files stored by the File-Uploader service and decompress them when t
 ./build.sh [--slow]
 ```
 
-CLI (Phase 0 subset):
+CLI:
 
 ```text
 cmp codecs
-cmp compress   <codec> <in> <out>
+cmp compress   <codec> <in> <out>          raw codec stream
 cmp decompress <codec> <in> <out>
+cmp pack   <in> <out.cmpz> [--codec auto|<name>] [--level 1-9]
+cmp unpack <in.cmpz> <out>
+```
+
+Ratio/throughput table (writes the Markdown rows used in RESULTS.md):
+
+```bash
+dotnet run -c Release --project bench/Compressor.Benchmarks -- table <file>...
 ```
 
 ## Layout
