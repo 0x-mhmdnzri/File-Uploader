@@ -7,7 +7,7 @@ namespace WebApi.Tests;
 /// <summary>
 /// P4.5 proof tests: thin distributed coordination via CAS on the repository.
 /// These run in-process against <see cref="InMemoryUploadRepository"/> and mirror
-/// the Postgres ExecuteUpdate semantics used in multi-node deployments.
+/// the SQLite ExecuteUpdate semantics of <see cref="EfUploadRepository"/>.
 /// </summary>
 public class CasCoordinationTests
 {

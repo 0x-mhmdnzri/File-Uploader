@@ -1,4 +1,6 @@
 ﻿# Two-process multi-instance lab / CI (P4.5 expanded).
+# Both replicas run on one host and share one local volume, so they share one SQLite file
+# (file locks + WAL work across containers on the same kernel; never put it on NFS/SMB).
 # Usage:
 #   docker compose -f docker-compose.multi.yml up --build -d
 #   python3 tools/proofs/multi-node.py
@@ -7,28 +9,6 @@
 name: file-uploader
 
 services:
-  db:
-    image: "${UPLOADER_MONGO_IMAGE:-${UPLOADER_DOCKERHUB_PREFIX:-}mongo:8.0}"
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: lab
-      MONGO_INITDB_ROOT_PASSWORD: lab-only
-      # MongoDB 8.0 uses tcmalloc, which does not support glibc rseq.
-      GLIBC_TUNABLES: glibc.pthread.rseq=0
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          mongosh --host db --quiet
-          --username "$${MONGO_INITDB_ROOT_USERNAME}"
-          --password "$${MONGO_INITDB_ROOT_PASSWORD}"
-          --authenticationDatabase admin
-          --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)'
-      interval: 3s
-      timeout: 5s
-      retries: 20
-    volumes:
-      - mongodata:/data/db
-
   redis:
     image: "${UPLOADER_DOCKERHUB_PREFIX:-}redis:7.4-alpine"
     command: ["redis-server", "--appendonly", "yes"]
@@ -62,12 +42,12 @@ services:
       dockerfile: Dockerfile
     environment:
       Kestrel__EndpointDefaults__Protocols: Http1
-      Database__Provider: MongoDb
-      MongoDb__ConnectionString: "mongodb://lab:lab-only@db:27017/?authSource=admin"
+      Database__Provider: Sqlite
+      ConnectionStrings__Default: "Data Source=/data/uploads.db"
       Redis__ConnectionString: "redis:6379"
       MultiInstance__Enabled: "true"
       MultiInstance__SharedPartStoreConfigured: "true"
-      MultiInstance__RequirePostgres: "true"
+      MultiInstance__SqliteSingleHostAcknowledged: "true"
       StorageOptions__Provider: FileSystem
       StorageOptions__TempPath: /data/temp
       StorageOptions__FinalPath: /data/uploads
@@ -78,8 +58,6 @@ services:
     ports:
       - "127.0.0.1::8080"
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -95,6 +73,5 @@ services:
         condition: service_healthy
 
 volumes:
-  mongodata:
   redisdata:
   shared_data:

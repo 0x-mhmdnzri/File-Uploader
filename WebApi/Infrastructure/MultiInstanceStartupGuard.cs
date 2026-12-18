@@ -30,14 +30,12 @@ public static class MultiInstanceStartupGuard
 
         logger.LogInformation("MultiInstance:Enabled=true — enforcing shared metadata + shared part-store policy");
 
-        if (mi.RequirePostgres &&
-            !string.Equals(databaseProvider, "MongoDb", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(databaseProvider, "Postgres", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(databaseProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
+        if (!mi.SqliteSingleHostAcknowledged)
         {
             throw new InvalidOperationException(
-                "MultiInstance requires Database:Provider=MongoDb or Postgres (shared metadata). " +
-                "SQLite + in-memory cache cannot coordinate multiple API nodes (NG1).");
+                "MultiInstance with SQLite metadata requires MultiInstance:SqliteSingleHostAcknowledged=true. " +
+                "SQLite file locks only coordinate replicas on the same host sharing a local volume; " +
+                "they are unsafe on NFS/SMB or across machines.");
         }
 
         if (!mi.SharedPartStoreConfigured)

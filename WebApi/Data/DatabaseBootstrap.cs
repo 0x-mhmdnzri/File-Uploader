@@ -58,7 +58,7 @@ public static class DatabaseBootstrap
     {
         try
         {
-            // Works on Sqlite and Postgres: try a cheap existence probe via the model set.
+            // Cheap existence probe via the model set.
             await db.UploadSessions.AsNoTracking().AnyAsync(ct);
             return true;
         }

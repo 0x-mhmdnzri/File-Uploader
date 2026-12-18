@@ -11,7 +11,7 @@
 - **دانلود.** `GET .../content` فقط ستون‌های لازم برای هدر (`UploadSessionHead`) را می‌خواند، `ETag` و `Last-Modified` را می‌سازد و اگر `If-None-Match` یا `If-Modified-Since` برقرار باشد پیش از بازکردن فایل `304` برمی‌گرداند. در غیر این صورت فایل را از `IFileStorage.OpenFinalFileAsync` با پشتیبانی `Range` می‌فرستد. `HEAD .../content` همین هدرها را بدون بازکردن فایل می‌دهد.
 - **وضعیت با هدر.** `HEAD .../status` وضعیت را در `X-Upload-Status` برمی‌گرداند و فقط برای نشست Pending پوشه بخش‌ها را می‌شمارد. `GET .../status` با `If-None-Match` در حالت‌های غیر Pending بدون فهرست‌کردن storage پاسخ `304` می‌دهد. upload.js هنگام complete با HEAD نظرسنجی می‌کند. قرارداد پاسخ‌ها و هدرها در [CLIENT-CONTRACT.md](docs/CLIENT-CONTRACT.md) است.
 - **رویداد.** publisher رویداد دامنه را به envelope تبدیل می‌کند و در کانال می‌گذارد. dispatcher آن را به handlerهای logging، webhook و RabbitMQ می‌دهد. صف complete و event bus در حافظه همان پردازه‌اند. دیتابیس مالک وضعیت پایدار نشست است.
-- **انتخاب زیرساخت.** `Program.cs` به‌صورت پیش‌فرض SQLite و FileSystem را انتخاب می‌کند. PostgreSQL و S3 گزینه‌های پیکربندی هستند. فعال‌کردن BlobNodes مسیر ذخیره‌سازی را به adapter مربوط می‌برد. وجود connection string Redis پیاده‌سازی cache را عوض می‌کند. multi-instance به CAS دیتابیس مشترک و قابلیت دسترسی نمونه‌ها به داده‌های موردنیاز وابسته است.
+- **انتخاب زیرساخت.** `Program.cs` به‌صورت پیش‌فرض SQLite و FileSystem را انتخاب می‌کند. SQLite تنها دیتابیس است و S3 گزینه پیکربندی است. فعال‌کردن BlobNodes مسیر ذخیره‌سازی را به adapter مربوط می‌برد. وجود connection string Redis پیاده‌سازی cache را عوض می‌کند. multi-instance به CAS دیتابیس مشترک و قابلیت دسترسی نمونه‌ها به داده‌های موردنیاز وابسته است.
 
 ## رد روابط Graphify
 
@@ -50,7 +50,6 @@
 | `WebApi/BackgroundServices/OrphanCleanupService.cs` | یافتن نشست منقضی و پاک‌سازی داده موقت پس از دریافت مالکیت CAS. |
 | `WebApi/Services/SessionCache.cs` | cache محلی snapshot نشست با TTL. |
 | `WebApi/Services/RedisSessionCache.cs` | cache اشتراکی snapshot نشست با Redis. |
-| `WebApi/Repositories/MongoUploadRepository.cs` | ???????? ?????????? CAS ??????? ? import ?? SQL. |
 | `WebApi/Repositories/EfUploadRepository.cs` | پرس‌وجوی نشست، تجمیع سهمیه، dedupe و به‌روزرسانی شرطی وضعیت در دیتابیس. |
 | `WebApi/Repositories/InMemoryUploadRepository.cs` | پیاده‌سازی حافظه‌ای قرارداد repository و CAS برای تست و اجرای بدون EF. |
 | `WebApi/Data/AppDbContext.cs` | مدل EF، جدول نشست و ایندکس‌های پرس‌وجو. |
@@ -119,7 +118,6 @@
 | `WebApi/Metrics/IUploadMetrics.cs` | قرارداد شمارنده و snapshot متریک آپلود. |
 | `WebApi/Metrics/UploadMetrics.cs` | جمع‌آوری آمار پردازه برای endpoint متریک. |
 | `WebApi/Health/HealthCheckResponseWriter.cs` | قالب پاسخ JSON برای health endpointها. |
-| `WebApi/Health/MongoHealthCheck.cs` | ping ?????? MongoDB ???? readiness. |
 | `WebApi/Health/StorageHealthCheck.cs` | بررسی دسترسی به storage انتخابی برای readiness. |
 
 ### UI
@@ -173,7 +171,7 @@
 | `docs/BLOG-FA.md` | مقاله فارسی درباره معماری و عملکرد پروژه. |
 | `docs/CLIENT-CONTRACT.md` | قرارداد API برای کلاینت، ترتیب درخواست، وضعیت‌ها و خطاها. |
 | `docs/CONFIG.md` | مرجع تنظیمات و رفتار وابسته به پیکربندی. |
-| `docs/MONGODB-REDIS.md` | ?????? ?????? ? rollback metadata ? ???? ?????? Stream. |
+| `docs/REDIS.md` | فعال‌سازی Redis و پردازش رویداد با Stream. |
 | `docs/MIGRATIONS.md` | مسیر migration و وضعیت دیتابیس موجود. |
 | `docs/MULTI-INSTANCE.md` | طراحی و اجرای چندنمونه‌ای و شرایط هماهنگی. |
 | `docs/OWNED-BLOB-NODES.md` | قرارداد و طراحی گره‌های blob اختصاصی. |

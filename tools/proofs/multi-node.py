@@ -2,6 +2,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import subprocess
 import threading
 import time
@@ -144,13 +145,24 @@ def compose_proofs(gateway):
         upload_id = recovering.rsplit("/", 1)[1]
         checksum = hashlib.sha256(b"live").hexdigest()
         # Seed the durable state left by a crash after the CAS and before enqueue.
+        # The replicas share one SQLite file on the shared volume; write to it from a throwaway
+        # container on the same host (the API image ships no sqlite client).
+        volume = subprocess.check_output([
+            "docker", "inspect", "-f",
+            '{{ range .Mounts }}{{ if eq .Destination "/data" }}{{ .Name }}{{ end }}{{ end }}',
+            replicas["2"],
+        ], text=True).strip()
         seed = (
-            f'const result = db.uploadSessions.updateOne({{_id: UUID("{upload_id}"), Status: 0}}, '
-            f'{{$set: {{Status: NumberInt(5), Checksum: "{checksum}"}}, $inc: {{Version: 1}}}}); '
-            'quit(result.modifiedCount === 1 ? 0 : 1)'
+            "import sqlite3, sys\n"
+            "db = sqlite3.connect('/data/uploads.db', timeout=30)\n"
+            "cur = db.execute('UPDATE UploadSessions SET Status = 5, Checksum = ?, Version = Version + 1 "
+            "WHERE upper(Id) = upper(?) AND Status = 0', (sys.argv[1], sys.argv[2]))\n"
+            "db.commit()\n"
+            "sys.exit(0 if cur.rowcount == 1 else 1)\n"
         )
-        docker("exec", "-T", "db", "mongosh", "--quiet", "--username", "lab",
-               "--password", "lab-only", "--authenticationDatabase", "admin", "file_uploader", "--eval", seed)
+        image = os.environ.get("UPLOADER_DOCKERHUB_PREFIX", "") + "python:3.12-alpine"
+        subprocess.run(["docker", "run", "--rm", "-v", f"{volume}:/data", image,
+                        "python", "-c", seed, checksum, upload_id], check=True)
         poll(gateway, recovering, "Completed")
         assert request(gateway, recovering + "/content") == b"live"
 

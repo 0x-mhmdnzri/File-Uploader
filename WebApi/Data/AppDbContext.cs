@@ -57,7 +57,7 @@ public class AppDbContext : DbContext
         entity.HasIndex(x => new { x.Checksum, x.TotalSize, x.Status });
         entity.HasIndex(x => new { x.ContentFingerprint, x.TotalSize, x.Status });
         // CAS complete path: WHERE Id = @id AND Status = Pending|Completing (perf 4.3)
-        // PK covers Id; composite with Status helps the filtered ExecuteUpdate plans on Postgres.
+        // PK covers Id; composite with Status helps the filtered ExecuteUpdate plans.
         entity.HasIndex(x => new { x.Id, x.Status });
         entity.HasIndex(x => x.FinalFileName);
     }

@@ -1,6 +1,6 @@
 # P4.5 — Proof tests
 
-????? ???? Compose ?? MongoDB ? Redis ??????? ??????. [??????? MongoDB ? Redis](MONGODB-REDIS.md)
+اثبات دو نمونه‌ای Compose از یک فایل SQLite مشترک و Redis استفاده می‌کند. [راهنمای Redis](REDIS.md)
 
 Evidence that multi-instance coordination works without sticky LB.
 
@@ -33,7 +33,7 @@ BASE=http://localhost:5073 ./tools/proofs/http-proofs.sh
 
 ---
 
-## 3. Two-process proof (shared volume + MongoDB + Redis)
+## 3. Two-process proof (shared volume + SQLite + Redis)
 
 ```bash
 docker compose -f docker-compose.multi.yml up --build -d
@@ -47,7 +47,7 @@ BASE_A=http://localhost:5073 BASE_B=http://localhost:5075 ./tools/proofs/http-pr
 docker compose -f docker-compose.multi.yml down -v
 ```
 
-Both `api-a` and `api-b` mount the same `shared_data` volume and the same Postgres — no sticky LB required.
+Both `api-a` and `api-b` mount the same `shared_data` volume, which also holds the shared SQLite file — no sticky LB required.
 
 CI runs this path on every push to `dev`/`main` (`.github/workflows/proofs.yml`).
 

@@ -22,7 +22,7 @@ jobs:
     needs: unit-cas
     steps:
       - uses: actions/checkout@v4
-      - name: Start NGINX, two API replicas, MongoDB, and Redis
+      - name: Start NGINX, two API replicas sharing SQLite, and Redis
         run: docker compose -f docker-compose.multi.yml up --build --wait --wait-timeout 120
       - name: Integration and NGINX end-to-end proofs
         run: python3 tools/proofs/multi-node.py

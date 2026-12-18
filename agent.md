@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | HTTP و مرورگر | UploadController و upload.js | retry، resume، پاسخ complete، status polling و رفتار دانلود |
 | هماهنگی | UploadService و IUploadRepository | CAS، رقابت complete/abort/cleanup، idempotency و پاک‌سازی داده‌های موقت |
-| داده | AppDbContext، migration و DatabaseBootstrap | ارتقای دیتابیس موجود، SQLite و PostgreSQL، ترتیب rollout و بازیابی |
+| داده | AppDbContext، migration و DatabaseBootstrap | ارتقای دیتابیس موجود، SQLite، ترتیب rollout و بازیابی |
 | ذخیره‌سازی | IFileStorage و adapterها | قرارداد chunk/final، اندازه، checksum، stream و پاک‌سازی پس از خطا |
 | انتشار رویداد | ChannelUploadEventPublisher و dispatcher | تنظیم handlerها، شکست ارسال و محدودیت صف درون‌پردازه‌ای |
 | اجرا | Program.cs، appsettings و Compose | DI، انتخاب provider، readiness، CORS، احراز هویت و عدم درج secret در مستندات |

@@ -116,7 +116,7 @@ Key knobs already present in `StorageOptions`:
   Intermediate step or complement to 4.1.  
   *Effort: high · Risk: high*
 
-- [x] **4.3 Postgres tuning for CAS hot path** — NoTracking default, EnableRetryOnFailure, (Id,Status) index, pool docs  
+- [x] **4.3 CAS hot path tuning** — NoTracking default, (Id,Status) index (Postgres-specific retry/pool settings removed with Postgres support)  
   Connection pool size, prepared statements, indexes on `(Status, Version)`, `ExecuteUpdateAsync` cost.  
   *Effort: low–medium · Risk: low*
 

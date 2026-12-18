@@ -10,7 +10,7 @@
 [![Proofs](https://img.shields.io/badge/proofs-unit%20%2B%20HTTP%20%2B%20CI-8b5cf6)](#proofs--quality)
 [![Branch](https://img.shields.io/badge/branch-dev-blue)](https://github.com/0x-mhmdnzri/File-Uploader/tree/dev)
 
-> Upload **5 GB – 20 GB+** with chunked parallel transfers, **disk-as-truth** part verification, **Postgres CAS** so only one node merges under a load balancer, and **mandatory server-side SHA-256** so content integrity is never optional — **no sticky sessions required**.
+> Upload **5 GB – 20 GB+** with chunked parallel transfers, **disk-as-truth** part verification, **SQLite CAS** so only one node merges under a load balancer, and **mandatory server-side SHA-256** so content integrity is never optional — **no sticky sessions required**.
 
 ---
 
@@ -137,7 +137,7 @@ If the client **does** send a checksum and it disagrees with the server digest �
 
 | Feature | Status | Notes |
 |---------|--------|--------|
-| Shared session metadata (EF + Sqlite/Postgres) | ✅ | Postgres required when MultiInstance on |
+| Shared session metadata (EF + SQLite) | ✅ | Same-host replicas on one local volume when MultiInstance on |
 | Optimistic concurrency (`Version`) | ✅ | |
 | Complete lease CAS | ✅ | One node merges |
 | Stable part key `{uploadId}/part/{index}` | ✅ | Shared volume friendly |
@@ -182,7 +182,7 @@ flowchart TB
   end
 
   subgraph Data plane
-    PG[(Postgres<br/>session CAS)]
+    PG[(SQLite<br/>session CAS)]
     VOL[Shared volume<br/>parts + finals]
   end
 
@@ -204,7 +204,7 @@ flowchart TB
 sequenceDiagram
   participant C as Client
   participant API as Winning API node
-  participant DB as Postgres
+  participant DB as SQLite
   participant FS as Shared store
 
   C->>API: POST /complete (checksum optional)
@@ -226,7 +226,7 @@ sequenceDiagram
 
 | Port | Adapter(s) |
 |------|------------|
-| `IUploadRepository` | `EfUploadRepository` (Sqlite / Postgres) |
+| `IUploadRepository` | `EfUploadRepository` (SQLite) |
 | `IFileStorage` | `FileSystemStorage` (product), `S3FileStorage` (lab) |
 | `IFileHasher` | `HardwareSha256FileHasher` / `Sha256FileHasher` |
 | `IUploadEventPublisher` | Channel bus → logging / webhook / RabbitMQ |
@@ -363,7 +363,7 @@ Per-chunk integrity (when enabled by server):
 
 ---
 
-MongoDB ????? ?????? ??????? API ???. ???? ????? ?? ??????? ?????? ????????? Redis ? ?????? ???????? SQL? [??????? MongoDB ? Redis](docs/MONGODB-REDIS.md) ?? ???????.
+متادیتا فقط در SQLite ذخیره می‌شود. برای فعال‌سازی Redis به [راهنمای Redis](docs/REDIS.md) مراجعه کنید.
 
 ## Quick start
 
@@ -403,18 +403,8 @@ $env:UPLOADER_DOCKERHUB_PREFIX = "mirror2.chabokan.net/"
 docker compose -f docker-compose.multi.yml up --build --wait
 ```
 
-This prefix applies to NGINX, Redis, and the default MongoDB image. The API build pulls its
+This prefix applies to the NGINX, Redis, and Python (proof seeding) images. The API build pulls its
 .NET base images from Microsoft Container Registry.
-
-If MongoDB exits with code `62` after switching to 7.0, use the 8.0 image with the existing
-`mongodata` volume. In PowerShell, clear any session-level image override and start Compose again:
-
-```powershell
-Remove-Item Env:UPLOADER_MONGO_IMAGE -ErrorAction SilentlyContinue
-docker compose -f docker-compose.multi.yml up --build --wait
-```
-
-If `UPLOADER_MONGO_IMAGE` is set in `.env`, remove that override or update it to the 8.0 image.
 
 NGINX listens at `http://localhost:5073`. Compose starts two API replicas by default.
 
@@ -437,7 +427,7 @@ The end-to-end proof uses NGINX, stops each replica in turn, and verifies upload
 
 All replicas require the same temp and final storage. The shared filesystem must support cross-node
 exclusive file locks and atomic rename in the part directory. The Compose lab uses a single Docker
-host, NGINX, MongoDB, Redis and shared volume. Production availability across host failures requires
+host, NGINX, Redis and a shared volume holding both the SQLite file and the parts. Production availability across host failures requires
 redundant ingress, a replicated metadata database, and highly available shared storage.
 
 CI runs the proof in `.github/workflows/proofs.yml`.
@@ -450,7 +440,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
 |-------|--------|
 | xUnit CAS | One winner for complete / abort / expire |
 | `http-proofs.sh` | Happy path, idempotent PUT, double-complete |
-| Docker two-node | Shared volume, MongoDB, and failover through NGINX |
+| Docker two-node | Shared volume, shared SQLite, and failover through NGINX |
 | GitHub Actions | Gate on `dev` / `main` |
 
 ---
@@ -464,7 +454,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
   "MultiInstance": {
     "Enabled": false,
     "SharedPartStoreConfigured": false,
-    "RequirePostgres": true,
+    "SqliteSingleHostAcknowledged": false,
     "ForbidExternalObjectStoreAsProductPlane": true
   },
   "StorageOptions": {
@@ -490,7 +480,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
 |-----|---------------------|
 | `AlwaysComputeFullChecksum` | **Keep `true`** |
 | `SinglePassMergeAndHash` | `true` when complete is hash/IO bound |
-| `MultiInstance:Enabled` | Requires Postgres + shared part store |
+| `MultiInstance:Enabled` | Requires same-host replicas on one local SQLite volume + shared part store |
 
 WebApp: `"ApiBase": "http://localhost:5073"`.
 

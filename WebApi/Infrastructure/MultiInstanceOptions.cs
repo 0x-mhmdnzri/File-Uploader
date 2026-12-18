@@ -22,10 +22,11 @@ public class MultiInstanceOptions
     public bool SharedPartStoreConfigured { get; set; }
 
     /// <summary>
-    /// When true and MultiInstance is enabled, refuse to start if Database:Provider is not Postgres.
-    /// Default true — SQLite is not a multi-node metadata plane.
+    /// SQLite is the only metadata store, and its file locks only work on a local filesystem.
+    /// Ops must set true only when every API replica runs on the same host and opens the same
+    /// database file on a local (non-NFS/SMB) volume. Required when <see cref="Enabled"/> is true.
     /// </summary>
-    public bool RequirePostgres { get; set; } = true;
+    public bool SqliteSingleHostAcknowledged { get; set; }
 
     /// <summary>
     /// When true, refuse Provider=S3 as the product data plane under MultiInstance.

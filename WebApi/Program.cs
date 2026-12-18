@@ -1,7 +1,3 @@
-using MongoDB.Bson;
-using MongoDB.Bson.Serialization;
-using MongoDB.Bson.Serialization.Serializers;
-using MongoDB.Driver;
 using StackExchange.Redis;
 using WebApi.Options;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -30,14 +26,12 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var importMongo = args.Contains("--import-mongo", StringComparer.Ordinal);
-    var appArgs = args.Where(x => x != "--import-mongo").ToArray();
-    var builder = WebApplication.CreateBuilder(appArgs);
+    var builder = WebApplication.CreateBuilder(args);
     if (builder.Environment.IsDevelopment())
     {
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
         builder.Configuration.AddEnvironmentVariables();
-        builder.Configuration.AddCommandLine(appArgs);
+        builder.Configuration.AddCommandLine(args);
     }
 
     builder.Host.UseSerilog((context, services, configuration) =>
@@ -92,77 +86,23 @@ try
     var connectionString = builder.Configuration.GetConnectionString("Default")
                            ?? "Data Source=uploads.db";
 
-    var dbProvider = builder.Configuration["Database:Provider"] ?? "MongoDb";
-    var useMongo = string.Equals(dbProvider, "MongoDb", StringComparison.OrdinalIgnoreCase);
-    if (importMongo && !useMongo)
-        throw new InvalidOperationException("--import-mongo requires Database:Provider=MongoDb.");
+    // SQLite is the only metadata store.
+    const string dbProvider = "Sqlite";
+    var configuredProvider = builder.Configuration["Database:Provider"];
+    if (configuredProvider is { Length: > 0 } &&
+        !string.Equals(configuredProvider, dbProvider, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException(
+            $"Database:Provider={configuredProvider} is no longer supported. SQLite is the only metadata store.");
 
-    if (useMongo)
+    builder.Services.AddScoped<IUploadRepository, EfUploadRepository>();
+    connectionString = ResolveSqliteConnectionString(connectionString, builder.Environment.ContentRootPath);
+    var migrationsAssembly = typeof(AppDbContext).Assembly.FullName;
+    builder.Services.AddDbContext<AppDbContext>(options =>
     {
-        var mongoConnection = builder.Configuration["MongoDb:ConnectionString"]
-            ?? throw new InvalidOperationException("Set MongoDb:ConnectionString.");
-        var mongoName = builder.Configuration["MongoDb:Database"] ?? "file_uploader";
-        BsonClassMap.RegisterClassMap<UploadSession>(map =>
-        {
-            map.AutoMap();
-            map.IdMemberMap.SetSerializer(new GuidSerializer(GuidRepresentation.Standard));
-        });
-        builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoConnection));
-        builder.Services.AddSingleton(sp => sp.GetRequiredService<IMongoClient>().GetDatabase(mongoName));
-        builder.Services.AddSingleton<MongoUploadRepository>();
-        builder.Services.AddSingleton<IUploadRepository>(sp => sp.GetRequiredService<MongoUploadRepository>());
-    }
-    else
-    {
-        builder.Services.AddScoped<IUploadRepository, EfUploadRepository>();
-    }
-
-    if (!useMongo || importMongo)
-    {
-        var sqlProvider = importMongo ? builder.Configuration["MongoDb:ImportSourceProvider"] ?? "Sqlite" : dbProvider;
-        if (sqlProvider.ToLowerInvariant() is not ("sqlite" or "postgres" or "postgresql"))
-            throw new InvalidOperationException("Unsupported SQL provider.");
-        var migrationsAssembly = typeof(AppDbContext).Assembly.FullName;
-
-        if (!string.Equals(sqlProvider, "Postgres", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(sqlProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
-        {
-            connectionString = ResolveSqliteConnectionString(connectionString, builder.Environment.ContentRootPath);
-            if (importMongo)
-            {
-                connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connectionString)
-                {
-                    Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
-                }.ToString();
-            }
-        }
-
-        builder.Services.AddDbContext<AppDbContext>(options =>
-        {
-            // Reads dominate (status, CAS pre-checks); tracking only needed on explicit Update paths.
-            options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
-
-            if (string.Equals(sqlProvider, "Postgres", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(sqlProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
-            {
-                options.UseNpgsql(connectionString, npgsql =>
-                {
-                    npgsql.MigrationsAssembly(migrationsAssembly);
-                    // Transient failure resilience for multi-instance CAS (perf 4.3)
-                    npgsql.EnableRetryOnFailure(
-                        maxRetryCount: 5,
-                        maxRetryDelay: TimeSpan.FromSeconds(2),
-                        errorCodesToAdd: null);
-                    npgsql.CommandTimeout(30);
-                });
-            }
-            else
-            {
-                options.UseSqlite(connectionString, sqlite => sqlite.MigrationsAssembly(migrationsAssembly));
-            }
-        });
-
-    }
+        // Reads dominate (status, CAS pre-checks); tracking only needed on explicit Update paths.
+        options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        options.UseSqlite(connectionString, sqlite => sqlite.MigrationsAssembly(migrationsAssembly));
+    });
 
     var hasherMode = builder.Configuration.GetSection(StorageOptions.SectionName)["Hasher"] ?? "Hardware";
     if (string.Equals(hasherMode, "Cpu", StringComparison.OrdinalIgnoreCase))
@@ -277,10 +217,7 @@ try
         .AddCheck("self", () => HealthCheckResult.Healthy("process up"), tags: ["live"])
         .AddCheck<StorageHealthCheck>("storage", tags: ["ready"]);
 
-    if (useMongo)
-        healthChecks.AddCheck<MongoHealthCheck>("database", tags: ["ready"]);
-    else
-        healthChecks.AddDbContextCheck<AppDbContext>("database", tags: ["ready"]);
+    healthChecks.AddDbContextCheck<AppDbContext>("database", tags: ["ready"]);
 
     // Dev: any localhost / 127.0.0.1 origin (Rider may use random ports).
     // Prod: tighten WithOrigins to real frontends only.
@@ -331,17 +268,6 @@ try
 
     var app = builder.Build();
 
-    if (importMongo)
-    {
-        using var importScope = app.Services.CreateScope();
-        var source = importScope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var target = app.Services.GetRequiredService<MongoUploadRepository>();
-        await target.EnsureIndexesAsync(CancellationToken.None);
-        var count = await target.ImportAsync(source.UploadSessions.AsNoTracking().AsAsyncEnumerable(), CancellationToken.None);
-        Log.Information("MongoDB metadata import verified {SessionCount} sessions", count);
-        return;
-    }
-
     {
         var mi = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MultiInstanceOptions>>().Value;
         var storage = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<StorageOptions>>().Value;
@@ -360,9 +286,6 @@ try
         }
     }
 
-    if (useMongo)
-        await app.Services.GetRequiredService<MongoUploadRepository>().EnsureIndexesAsync(CancellationToken.None);
-    else
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

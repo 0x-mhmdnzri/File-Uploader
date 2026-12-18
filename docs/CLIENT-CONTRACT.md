@@ -7,7 +7,7 @@ This is the **supported** behavior between browser/SDK clients, the load balance
 ```
 Client ──► LB (no session affinity) ──► API node A|B|C
                                       │
-                      Postgres (sessions + CAS)
+                      SQLite (sessions + CAS)
                       Shared volume (parts + finals)
 ```
 
