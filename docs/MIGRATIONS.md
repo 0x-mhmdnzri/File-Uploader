@@ -2,7 +2,14 @@
 
 این راهنما schema دیتابیس SQLite را پوشش می‌دهد.
 
-Boot now runs **`Database.MigrateAsync()`** instead of `EnsureCreated`.
+> **Current state (checked 2026-12):** the migration classes in `Data/Migrations` have no
+> `[DbContext(typeof(AppDbContext))]` attribute (and `AddContentFingerprint` has no `[Migration]` attribute), so EF
+> discovers no migrations and boot takes the `EnsureCreated` path. Columns added after the first release
+> (`ContentFingerprint`, `ContentXxh128`, `DuplicateOfId`) are added to existing SQLite files by
+> `DatabaseBootstrap.AddMissingColumnsAsync` at startup. Registering the migrations later needs the baseline step
+> below for every existing database.
+
+Boot runs **`Database.MigrateAsync()`** when migrations are discovered, otherwise `EnsureCreated`.
 
 ## Layout
 

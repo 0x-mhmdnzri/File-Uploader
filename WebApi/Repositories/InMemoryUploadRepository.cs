@@ -121,10 +121,28 @@ public class InMemoryUploadRepository : IUploadRepository
         return Task.FromResult(count);
     }
 
+    public Task<UploadSession?> FindCompletedBySignaturesAsync(
+        string sha256Hex,
+        string xxh128Hex,
+        long totalSize,
+        CancellationToken ct = default)
+    {
+        var hit = _store.Values
+            .Where(s => s.Status == UploadStatus.Completed
+                        && s.TotalSize == totalSize
+                        && s.Checksum == sha256Hex
+                        && s.ContentXxh128 == xxh128Hex
+                        && s.FinalFileName is not null)
+            .OrderBy(s => s.DuplicateOfId is null ? 0 : 1)
+            .ThenBy(s => s.CompletedAt)
+            .FirstOrDefault();
+        return Task.FromResult(hit is null ? null : Clone(hit));
+    }
+
     public Task<long> SumCompletedBytesAsync(CancellationToken cancellationToken = default)
     {
         var sum = _store.Values
-            .Where(s => s.Status == UploadStatus.Completed)
+            .Where(s => s.Status == UploadStatus.Completed && s.DuplicateOfId is null)
             .Sum(s => s.TotalSize);
 
         return Task.FromResult(sum);
@@ -133,7 +151,7 @@ public class InMemoryUploadRepository : IUploadRepository
     public Task<long> SumCompletedBytesByIpAsync(string clientIp, CancellationToken cancellationToken = default)
     {
         var sum = _store.Values
-            .Where(s => s.Status == UploadStatus.Completed &&
+            .Where(s => s.Status == UploadStatus.Completed && s.DuplicateOfId is null &&
                         string.Equals(s.ClientIp, clientIp, StringComparison.OrdinalIgnoreCase))
             .Sum(s => s.TotalSize);
 
@@ -187,6 +205,8 @@ public class InMemoryUploadRepository : IUploadRepository
         string finalFileName,
         string? checksum,
         string? contentFingerprint = null,
+        string? contentXxh128 = null,
+        Guid? duplicateOfId = null,
         CancellationToken cancellationToken = default)
     {
         lock (_gate)
@@ -202,6 +222,8 @@ public class InMemoryUploadRepository : IUploadRepository
             next.FinalFileName = finalFileName;
             next.Checksum = checksum;
             next.ContentFingerprint = contentFingerprint ?? next.ContentFingerprint;
+            next.ContentXxh128 = contentXxh128;
+            next.DuplicateOfId = duplicateOfId;
             next.CompletedAt = DateTime.UtcNow;
             next.Version = current.Version + 1;
             _store[id] = next;
@@ -283,6 +305,8 @@ public class InMemoryUploadRepository : IUploadRepository
         ExpiresAt = s.ExpiresAt,
         Checksum = s.Checksum,
         ContentFingerprint = s.ContentFingerprint,
+        ContentXxh128 = s.ContentXxh128,
+        DuplicateOfId = s.DuplicateOfId,
         ContentType = s.ContentType,
         ClientIp = s.ClientIp,
         ReceivedChunksCsv = s.ReceivedChunksCsv

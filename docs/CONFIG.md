@@ -23,6 +23,17 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
   "RequireChunkSha256": false,
   "SessionCacheTtlSeconds": 30,
   "Hasher": "Hardware",
+  "DeduplicateOnComplete": true,
+  "InlineDedupMaxBytes": 268435456,
+  "Compression": {
+    "Enabled": true,
+    "Codec": "auto",
+    "Level": 6,
+    "LargeFileThresholdBytes": 268435456,
+    "LargeFileLevel": 1,
+    "BlockSizeBytes": 1048576,
+    "MaxDegreeOfParallelism": 1
+  },
   "AllowedExtensions": [],
   "BlockedExtensions": [ "exe", "bat", "cmd", "com", "msi", "scr", "ps1", "vbs", "js", "jar", "dll", "sh" ]
 }
@@ -38,7 +49,14 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
 | `RequireChunkSha256` | Require `X-Chunk-SHA256`; stronger, more CPU. |
 | `SessionCacheTtlSeconds` | Hot-path session cache TTL. |
 | `Hasher` | `Hardware` (OS crypto / IncrementalHash) or `Cpu` (`SHA256` stream helper). |
-| `MaxTotalStoredBytes` / `MaxStoredBytesPerIp` | Quota (Completed + active Pending). `0` = unlimited. |
+| `MaxTotalStoredBytes` / `MaxStoredBytesPerIp` | Quota (Completed + active Pending). `0` = unlimited. Duplicates (`duplicateOf` set) store nothing and do not count. |
+| `DeduplicateOnComplete` | Server-side duplicate detection at complete (FileSystem). Same size + SHA-256 + XXH128, both computed by the server, and the stored file still exists → the upload completes as a pointer to it; nothing is written. See [STORAGE-COMPRESSION-DEDUP.md](STORAGE-COMPRESSION-DEDUP.md). |
+| `InlineDedupMaxBytes` | Uploads up to this size are hashed inside `complete`, so a duplicate gets `200 Completed` with `existingUploadId` at once. Larger ones return `202`; status then shows `duplicateOf`. `0` = always background. |
+| `Compression.Enabled` | Store new final files as `.cmpz` (Compressor.Core). Reads, Range and HEAD always see the original bytes. Existing uncompressed files keep working. |
+| `Compression.Codec` | `auto` (skips JPEG/PNG/ZIP/MP4/… and random data, DEFLATE for the rest) or a codec name (`deflate`, `lzss`, `huffman`, `rle`, `stored`). |
+| `Compression.Level` / `LargeFileLevel` / `LargeFileThresholdBytes` | 1 fastest … 9 smallest. Uploads above the threshold use `LargeFileLevel` so multi-GB files do not hold a core for minutes. |
+| `Compression.BlockSizeBytes` | Unit of random access for Range (4 KiB … 64 MiB). A range read decodes only the blocks it touches. |
+| `Compression.MaxDegreeOfParallelism` | Blocks compressed in parallel per merge. Memory ≈ 2 × this × block size. Keep 1 on the 256 MiB container. |
 
 ### Merge mode choice
 

@@ -25,6 +25,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- From-scratch codec library (no third-party dependencies); stores uploads as .cmpz. -->
+        <ProjectReference Include="..\Compressor\src\Compressor.Core\Compressor.Core.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
       <InternalsVisibleTo Include="WebApi.Tests" />
       <Folder Include="uploads\" />
       <Content Update="appsettings.Local.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />

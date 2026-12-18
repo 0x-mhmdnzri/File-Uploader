@@ -284,6 +284,25 @@ try
                 "StorageOptions.AlwaysComputeFullChecksum=false — server will skip full-file SHA-256 " +
                 "unless the client sends a checksum. Lab/benchmark only; do NOT use in production.");
         }
+
+        // Fail at startup rather than on every merge when the compression settings are invalid.
+        if (storage.Compression.Enabled)
+        {
+            var c = storage.Compression;
+            foreach (var level in new[] { c.Level, c.LargeFileLevel })
+                (Compressor.Abstractions.CompressionOptions.Default with
+                {
+                    Level = level,
+                    BlockSize = c.BlockSizeBytes,
+                    MaxDegreeOfParallelism = Math.Max(1, c.MaxDegreeOfParallelism),
+                }).Validate();
+            if (!string.Equals(c.Codec, "auto", StringComparison.OrdinalIgnoreCase) &&
+                !Compressor.Codecs.CodecRegistry.TryGet(c.Codec, out _))
+                throw new InvalidOperationException($"StorageOptions.Compression.Codec '{c.Codec}' is not a known codec.");
+            guardLogger.LogInformation(
+                "At-rest compression: codec={Codec} level={Level} (>{Threshold} bytes: level {LargeLevel}) block={Block}",
+                c.Codec, c.Level, c.LargeFileThresholdBytes, c.LargeFileLevel, c.BlockSizeBytes);
+        }
     }
 
     using (var scope = app.Services.CreateScope())

@@ -1,7 +1,10 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
+COPY Compressor/Directory.Build.props Compressor/.editorconfig Compressor/
+COPY Compressor/src/Compressor.Core/Compressor.Core.csproj Compressor/src/Compressor.Core/
 COPY WebApi/WebApi.csproj WebApi/
 RUN dotnet restore WebApi/WebApi.csproj
+COPY Compressor/src/Compressor.Core/ Compressor/src/Compressor.Core/
 COPY WebApi/ WebApi/
 RUN dotnet publish WebApi/WebApi.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false \
     && mkdir -p /data/temp /data/uploads

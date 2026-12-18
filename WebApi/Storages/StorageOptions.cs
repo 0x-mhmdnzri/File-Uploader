@@ -70,10 +70,60 @@ public class StorageOptions
     /// </summary>
     public int ContentSampleBytes { get; set; } = 1 * 1024 * 1024;
 
+    /// <summary>
+    /// Server-side duplicate detection at complete time (FileSystem storage). The server hashes the
+    /// received parts with two independent functions, SHA-256 and XXH128. When a Completed upload has the
+    /// same size and both digests, and its final file still exists, the new upload is completed as a
+    /// pointer to it: nothing is written and the response carries the existing upload id.
+    /// Unlike <see cref="DeduplicateByContent"/>, this never trusts a client-supplied hash.
+    /// </summary>
+    public bool DeduplicateOnComplete { get; set; } = true;
+
+    /// <summary>
+    /// Uploads up to this size are hashed inside the complete request, so a duplicate gets
+    /// <c>200 Completed</c> with <c>existingUploadId</c> at once. Larger uploads return 202 and the
+    /// background job does the same check (poll status for <c>duplicateOf</c>). 0 disables the inline path.
+    /// </summary>
+    public long InlineDedupMaxBytes { get; set; } = 256L * 1024 * 1024;
+
+    /// <summary>How final files are compressed at rest (FileSystem storage only).</summary>
+    public StorageCompressionOptions Compression { get; set; } = new();
+
     public bool RequireChunkCrc32 { get; set; } = false;
     public bool RequireChunkSha256 { get; set; } = false;
 
     public int SessionCacheTtlSeconds { get; set; } = 30;
 
     public string Hasher { get; set; } = "Hardware";
+}
+
+/// <summary>
+/// At-rest compression with Compressor.Core's <c>.cmpz</c> container. Each block is independent, so
+/// Range requests decode only the blocks they touch.
+/// </summary>
+public class StorageCompressionOptions
+{
+    /// <summary>Compress newly completed uploads. Existing uncompressed files keep being served as-is.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>"auto" (skip JPEG/ZIP/video and random data, DEFLATE the rest) or a codec name.</summary>
+    public string Codec { get; set; } = "auto";
+
+    /// <summary>1 (fastest) .. 9 (smallest).</summary>
+    public int Level { get; set; } = 6;
+
+    /// <summary>
+    /// Uploads larger than this use <see cref="LargeFileLevel"/> instead of <see cref="Level"/>, so a
+    /// multi-GB upload does not hold a core for minutes. 0 disables the switch.
+    /// </summary>
+    public long LargeFileThresholdBytes { get; set; } = 256L * 1024 * 1024;
+
+    /// <summary>Level for uploads above <see cref="LargeFileThresholdBytes"/> (1 = fastest).</summary>
+    public int LargeFileLevel { get; set; } = 1;
+
+    /// <summary>Raw bytes per block: the unit of random access (4 KiB .. 64 MiB).</summary>
+    public int BlockSizeBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>Blocks compressed in parallel per upload. Memory ≈ 2 × this × BlockSizeBytes.</summary>
+    public int MaxDegreeOfParallelism { get; set; } = 1;
 }

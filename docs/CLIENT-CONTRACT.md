@@ -23,8 +23,26 @@ Client ──► LB (no session affinity) ──► API node A|B|C
 | 2 | `PUT /api/uploads/{id}/chunk/{i}` | **Yes** | Retry on network error; `{ idempotent: true }` if part already on shared store |
 | 3 | `GET /api/uploads/{id}/status` | Yes | `received[]` from **disk listing**, not a single-node memory cache |
 | 3b | `HEAD /api/uploads/{id}/status` | Yes | Headers only: `X-Upload-Status`, `ETag`, and `X-Upload-Received-Count` while Pending. Use it to poll during complete |
-| 4 | `POST /api/uploads/{id}/complete` | Soft | CAS: only one node merges; already `Completed` returns path; concurrent complete → retry status |
+| 4 | `POST /api/uploads/{id}/complete` | Soft | CAS: only one node merges; already `Completed` returns path; concurrent complete → retry status. A duplicate of stored content returns `200` with `duplicate: true` and `existingUploadId` (see below) |
 | 5 | `DELETE /api/uploads/{id}` | Soft | CAS abort; safe if already terminal |
+
+## Duplicate uploads
+
+The server hashes every completed upload with two independent functions (SHA-256 and XXH128).
+If an upload has the same size and both digests as one already stored, it is completed **without storing a
+new copy**:
+
+```json
+POST /api/uploads/{id}/complete  →  200
+{ "uploadId": "…", "status": "Completed", "duplicate": true,
+  "existingUploadId": "<upload that owns the stored file>", "path": "…" }
+```
+
+- Uploads up to `InlineDedupMaxBytes` (default 256 MiB) get this answer from `complete` itself.
+  Larger uploads get the usual `202`; `GET /status` then shows `status: "Completed"` and `duplicateOf`.
+- `GET /status` of a completed upload includes `signatures: { sha256, xxh128 }` and `duplicateOf` (null for an original).
+- Both upload ids serve the same bytes from `/content`. The client still sends the chunks; the check runs on
+  what the server received, so a client cannot claim content it does not have.
 
 ## Read completed content
 
@@ -46,6 +64,7 @@ These headers reduce bytes on the network. The server answers `304` before it li
 | `/content` | strong `ETag` = `"<sha256>"` (or `"<uploadId>"` when no checksum), `Last-Modified` = completion time | `private, max-age=31536000, immutable` | `If-None-Match` takes precedence over `If-Modified-Since` |
 
 - `Range: bytes=a-b` on `GET /content` returns `206` with `Content-Range`; use `If-Range: "<etag>"` to resume a broken download safely.
+  Files are stored compressed (`.cmpz`, independent 1 MiB blocks), but lengths and ranges always refer to the original bytes.
 - While Pending, computing the status `ETag` still lists the part directory. A `304` saves bytes, not that listing.
 - Cross-origin clients can read `ETag`, `X-Upload-Status`, `X-Upload-Received-Count`, `Accept-Ranges`, `Content-Range` and `Location` (CORS exposed headers). Preflights are cached for one hour.
 

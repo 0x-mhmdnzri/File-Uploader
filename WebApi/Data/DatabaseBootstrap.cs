@@ -46,12 +46,44 @@ public static class DatabaseBootstrap
         }
 
         if (db.Database.IsSqlite())
+            await AddMissingColumnsAsync(db, logger, ct);
+
+        if (db.Database.IsSqlite())
         {
             // WAL lets status reads proceed while a CAS update writes. Needs a local (non-network) volume.
             await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct);
         }
 
         logger.LogInformation("Database schema ready (UploadSessions present)");
+    }
+
+    /// <summary>
+    /// Columns added after the first release. EnsureCreated never alters an existing table, so a
+    /// database created by an older build gets them here (idempotent: only missing columns are added).
+    /// </summary>
+    private static readonly (string Name, string Type)[] LaterColumns =
+    [
+        ("ContentFingerprint", "TEXT NULL"),
+        ("ContentXxh128", "TEXT NULL"),
+        ("DuplicateOfId", "TEXT NULL"),
+    ];
+
+    private static async Task AddMissingColumnsAsync(AppDbContext db, ILogger logger, CancellationToken ct)
+    {
+        var existing = await db.Database
+            .SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('UploadSessions')")
+            .ToListAsync(ct);
+
+        foreach (var (name, type) in LaterColumns)
+        {
+            if (existing.Contains(name, StringComparer.OrdinalIgnoreCase))
+                continue;
+            // Names come from the constant list above, never from input.
+#pragma warning disable EF1002
+            await db.Database.ExecuteSqlRawAsync($"ALTER TABLE UploadSessions ADD COLUMN \"{name}\" {type};", ct);
+#pragma warning restore EF1002
+            logger.LogInformation("Added column UploadSessions.{Column}", name);
+        }
     }
 
     private static async Task<bool> TableExistsAsync(AppDbContext db, string tableName, CancellationToken ct)

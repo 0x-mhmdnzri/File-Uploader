@@ -34,7 +34,19 @@ public static class ContentFingerprint
         await using var fs = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return await ComputeFromStreamAsync(fs, expectedSize, sampleBytes, ct);
+    }
 
+    /// <summary>
+    /// Same as <see cref="ComputeFromFileAsync"/> over any seekable stream of the original bytes,
+    /// e.g. a decompressing view of a stored <c>.cmpz</c> file.
+    /// </summary>
+    public static async Task<string> ComputeFromStreamAsync(
+        Stream fs,
+        long expectedSize,
+        int sampleBytes = DefaultSampleBytes,
+        CancellationToken ct = default)
+    {
         if (fs.Length != expectedSize && expectedSize > 0)
             expectedSize = fs.Length;
 

@@ -42,6 +42,9 @@ public class AppDbContext : DbContext
         entity.Property(x => x.ContentFingerprint)
             .HasMaxLength(128);
 
+        entity.Property(x => x.ContentXxh128)
+            .HasMaxLength(32);
+
         entity.Property(x => x.ContentType)
             .HasMaxLength(256);
 

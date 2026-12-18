@@ -3,7 +3,10 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Threading;
 using System.IO.Pipelines;
+using System.IO.Hashing;
 using System.IO.MemoryMappedFiles;
+using Compressor.Abstractions;
+using Compressor.Container;
 using Microsoft.Extensions.Options;
 using WebApi.Interfaces;
 
@@ -12,6 +15,12 @@ namespace WebApi.Storages;
 /// <summary>
 /// Own data-plane storage on a local or <b>shared</b> filesystem.
 /// Part layout (P4.2 / D5): <c>{TempPath}/{uploadId}/part/{index}</c>
+/// <para>
+/// Final files are stored compressed as <c>{uploadId}_{name}.cmpz</c> when
+/// <see cref="StorageOptions.Compression"/> is enabled. <see cref="OpenFinalFileAsync"/> returns a
+/// seekable, decompressing stream for them, so callers (downloads with Range, signature and
+/// fingerprint checks) always see the original bytes.
+/// </para>
 /// </summary>
 public sealed class FileSystemStorage : IFileStorage, IDisposable
 {
@@ -19,6 +28,16 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
     private readonly IFileHasher _hasher;
     private readonly SemaphoreSlim _diskGate;
     private const int BufferSize = 1 * 1024 * 1024;
+
+    /// <summary>Suffix of final files stored in the .cmpz container.</summary>
+    public const string CompressedSuffix = ".cmpz";
+
+    public static bool IsCompressedName(string fileName) =>
+        fileName.EndsWith(CompressedSuffix, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The final file name without the storage suffix (for Content-Type and display).</summary>
+    public static string OriginalName(string finalFileName) =>
+        IsCompressedName(finalFileName) ? finalFileName[..^CompressedSuffix.Length] : finalFileName;
 
     public FileSystemStorage(IOptions<StorageOptions> options, IFileHasher hasher)
     {
@@ -229,6 +248,9 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         bool computeHash = true,
         CancellationToken ct = default)
     {
+        if (_options.Compression.Enabled)
+            return MergeCompressedAsync(uploadId, fileName, totalChunks, totalSize, computeHash, ct);
+
         if (!computeHash)
             return MergeParallelThenHashAsync(uploadId, fileName, totalChunks, totalSize, chunkSize, hash: false, ct);
 
@@ -438,10 +460,177 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         return (finalPath, sha256Hex);
     }
 
-    private string ResolveFinalPath(Guid uploadId, string fileName)
+    private string ResolveFinalPath(Guid uploadId, string fileName, bool compressed = false)
     {
         var safeName = Path.GetFileName(fileName);
-        return Path.Combine(_options.FinalPath, $"{uploadId:N}_{safeName}");
+        // An uncompressed upload literally named *.cmpz must not be mistaken for a container.
+        var suffix = compressed ? CompressedSuffix : IsCompressedName(safeName) ? ".raw" : "";
+        return Path.Combine(_options.FinalPath, $"{uploadId:N}_{safeName}{suffix}");
+    }
+
+    /// <summary>
+    /// Reads the parts in order and returns their SHA-256 and XXH128 (lowercase hex) and total length.
+    /// Writes nothing: used to detect a duplicate before deciding to store anything.
+    /// </summary>
+    public async Task<PartSignatures> ComputePartSignaturesAsync(Guid uploadId, int totalChunks, CancellationToken ct = default)
+    {
+        await _diskGate.WaitAsync(ct).ConfigureAwait(false);
+        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try
+        {
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var xxh = new XxHash128();
+            long total = 0;
+            for (var i = 0; i < totalChunks; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var partPath = PartPath(uploadId, i);
+                if (!File.Exists(partPath))
+                    throw new InvalidOperationException($"Missing chunk {i} for upload {uploadId}");
+
+                await using var partFs = new FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                int read;
+                while ((read = await partFs.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
+                {
+                    sha.AppendData(buffer, 0, read);
+                    xxh.Append(buffer.AsSpan(0, read));
+                    total += read;
+                }
+            }
+
+            return new PartSignatures(
+                Convert.ToHexStringLower(sha.GetHashAndReset()),
+                Convert.ToHexStringLower(xxh.GetCurrentHash()),
+                total);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            _diskGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Streams the parts in order through the .cmpz writer into <c>{final}.pending</c>, then renames it.
+    /// Memory: about MaxDegreeOfParallelism × 2 × BlockSizeBytes plus codec state, independent of file size.
+    /// </summary>
+    private async Task<(string Path, string Sha256Hex)> MergeCompressedAsync(
+        Guid uploadId,
+        string fileName,
+        int totalChunks,
+        long totalSize,
+        bool hash,
+        CancellationToken ct)
+    {
+        Directory.CreateDirectory(_options.FinalPath);
+        var finalPath = ResolveFinalPath(uploadId, fileName, compressed: true);
+        var pending = finalPath + ".pending";
+        var c = _options.Compression;
+        var cmpzOptions = new CmpzOptions
+        {
+            Codec = c.Codec,
+            Compression = CompressionOptions.Default with
+            {
+                Level = c.LargeFileThresholdBytes > 0 && totalSize > c.LargeFileThresholdBytes ? c.LargeFileLevel : c.Level,
+                BlockSize = c.BlockSizeBytes,
+                MaxDegreeOfParallelism = Math.Max(1, c.MaxDegreeOfParallelism),
+            },
+        };
+
+        var paths = Enumerable.Range(0, totalChunks).Select(i => PartPath(uploadId, i)).ToArray();
+        await _diskGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var sha256Hex = await Task.Run(() =>
+            {
+                using var sha = hash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+                using var parts = new PartsReadStream(paths, sha, ct);
+                using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None,
+                           bufferSize: 256 * 1024, FileOptions.SequentialScan))
+                {
+                    CmpzWriter.Compress(parts, output, cmpzOptions);
+                    output.Flush(flushToDisk: true);
+                }
+
+                if (parts.BytesRead != totalSize)
+                    throw new InvalidOperationException(
+                        $"Compressed merge size mismatch. Expected {totalSize}, read {parts.BytesRead}.");
+                return sha is null ? string.Empty : Convert.ToHexStringLower(sha.GetHashAndReset());
+            }, ct).ConfigureAwait(false);
+
+            File.Move(pending, finalPath, overwrite: true);
+            return (finalPath, sha256Hex);
+        }
+        finally
+        {
+            if (File.Exists(pending))
+                File.Delete(pending);
+            _diskGate.Release();
+        }
+    }
+
+    /// <summary>Limits for reading our own containers: no output cap (size comes from the DB row).</summary>
+    private DecompressionLimits ReadLimits => new()
+    {
+        MaxOutputBytes = long.MaxValue,
+        MaxMemoryBytes = Math.Max(64L * 1024 * 1024, 3L * _options.Compression.BlockSizeBytes),
+    };
+
+    /// <summary>Sequential read-only view of the part files, optionally hashing what it returns.</summary>
+    private sealed class PartsReadStream(string[] paths, IncrementalHash? hash, CancellationToken ct) : Stream
+    {
+        private int _next;
+        private FileStream? _current;
+
+        public long BytesRead { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            while (true)
+            {
+                if (_current is null)
+                {
+                    if (_next == paths.Length)
+                        return 0;
+                    ct.ThrowIfCancellationRequested();
+                    var path = paths[_next++];
+                    if (!File.Exists(path))
+                        throw new InvalidOperationException($"Missing part {Path.GetFileName(path)}");
+                    _current = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        bufferSize: 0, FileOptions.SequentialScan);
+                }
+
+                var n = _current.Read(buffer);
+                if (n > 0)
+                {
+                    hash?.AppendData(buffer[..n]);
+                    BytesRead += n;
+                    return n;
+                }
+
+                _current.Dispose();
+                _current = null;
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => BytesRead; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _current?.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     public Task<string> ComputeSha256Async(string filePath, CancellationToken ct = default)
@@ -461,6 +650,22 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         var path = Path.Combine(_options.FinalPath, Path.GetFileName(fileName));
         try
         {
+            if (IsCompressedName(path))
+            {
+                // Seekable and Length = original size, so Range requests decode only the blocks they need.
+                var raw = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    bufferSize: 0, FileOptions.Asynchronous | FileOptions.RandomAccess);
+                try
+                {
+                    return Task.FromResult<Stream?>(CmpzReadStream.Open(raw, ReadLimits));
+                }
+                catch
+                {
+                    raw.Dispose();
+                    throw;
+                }
+            }
+
             // Unbuffered: callers read with their own buffers (download copy loop, 4-byte signature check).
             return Task.FromResult<Stream?>(new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.Read, bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan));
@@ -492,10 +697,23 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         if (!File.Exists(path))
             return Task.FromResult(false);
 
-        if (expectedSize is long size && new FileInfo(path).Length != size)
-            return Task.FromResult(false);
+        if (expectedSize is not long size)
+            return Task.FromResult(true);
 
-        return Task.FromResult(true);
+        if (!IsCompressedName(path))
+            return Task.FromResult(new FileInfo(path).Length == size);
+
+        // Compare the original length recorded in the container (validates header, index and footer).
+        try
+        {
+            using var stream = CmpzReadStream.Open(
+                new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 0), ReadLimits);
+            return Task.FromResult(stream.Length == size);
+        }
+        catch (InvalidDataException)
+        {
+            return Task.FromResult(false);
+        }
     }
 
     public Task<string> GetTempFolderAsync(Guid uploadId) =>
@@ -561,3 +779,6 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         return (missing, bytesOnDisk);
     }
 }
+
+/// <summary>Two independent server-side signatures of an upload's bytes, and their count.</summary>
+public readonly record struct PartSignatures(string Sha256, string Xxh128, long Length);

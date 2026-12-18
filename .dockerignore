@@ -1,6 +1,11 @@
-﻿# The image only needs WebApi/. Keep the build context small (.git, graphify-out, docs, tests).
+﻿# The image needs WebApi/ and the Compressor.Core library it references. Keep the build context small (.git, graphify-out, docs, tests).
 *
 !WebApi/
+!Compressor/Directory.Build.props
+!Compressor/.editorconfig
+!Compressor/src/Compressor.Core/
+Compressor/src/Compressor.Core/bin
+Compressor/src/Compressor.Core/obj
 WebApi/appsettings.Local.json
 WebApi/bin
 WebApi/obj

@@ -148,6 +148,7 @@ If the client **does** send a checksum and it disagrees with the server digest �
 | Unit + HTTP + two-node CI proofs | ✅ | [docs/PROOFS.md](docs/PROOFS.md) |
 | Owned blob nodes design | ✅ design | [docs/OWNED-BLOB-NODES.md](docs/OWNED-BLOB-NODES.md) |
 | EF migrations + bootstrap safety net | ✅ | [docs/MIGRATIONS.md](docs/MIGRATIONS.md) |
+| At-rest compression (.cmpz) + two-signature dedup on complete | ✅ | [docs/STORAGE-COMPRESSION-DEDUP.md](docs/STORAGE-COMPRESSION-DEDUP.md) |
 
 ### Platform & DX
 
@@ -497,6 +498,7 @@ WebApp: `"ApiBase": "http://localhost:5073"`.
 | [MIGRATIONS.md](docs/MIGRATIONS.md) | EF migrate |
 | [OWNED-BLOB-NODES.md](docs/OWNED-BLOB-NODES.md) | Future data plane |
 | [CONFIG.md](docs/CONFIG.md) | Settings |
+| [STORAGE-COMPRESSION-DEDUP.md](docs/STORAGE-COMPRESSION-DEDUP.md) | Compression at rest, duplicate uploads |
 | [BACKLOG.md](BACKLOG.md) | Checklist |
 
 ---

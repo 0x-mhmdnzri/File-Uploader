@@ -35,6 +35,18 @@ public class UploadSession
     /// </summary>
     public string? ContentFingerprint { get; set; }
 
+    /// <summary>
+    /// Second server-computed signature (XXH128, lowercase hex). With <see cref="Checksum"/> (SHA-256)
+    /// and the size it forms the two-signature key used to detect duplicate uploads.
+    /// </summary>
+    public string? ContentXxh128 { get; set; }
+
+    /// <summary>
+    /// Set when this upload was completed as a duplicate: the upload whose stored file it shares.
+    /// <see cref="FinalFileName"/> then names that upload's file.
+    /// </summary>
+    public Guid? DuplicateOfId { get; set; }
+
     public string? ContentType { get; set; }
 
     public string? ClientIp { get; set; }

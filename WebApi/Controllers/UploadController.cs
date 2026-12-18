@@ -65,7 +65,7 @@ public class UploadController : ControllerBase
                 {
                     alreadyExists = true,
                     uploadId = session.Id,
-                    existingUploadId = session.Id,
+                    existingUploadId = session.DuplicateOfId ?? session.Id,
                     path = result.ExistingPath ?? session.FinalFileName,
                     fileName = session.FileName,
                     finalFileName = session.FinalFileName,
@@ -234,7 +234,21 @@ public class UploadController : ControllerBase
                     new { uploadId },
                     new { status = result.Status, message = "Merge and integrity check accepted; poll status." });
             }
-            return Ok(new { path = result.FinalPath, status = result.Status });
+            if (result.ExistingUploadId is { } existingId)
+            {
+                // Identical bytes (same size, SHA-256 and XXH128) were already stored: nothing was written.
+                return Ok(new
+                {
+                    uploadId,
+                    status = result.Status,
+                    duplicate = true,
+                    existingUploadId = existingId,
+                    path = result.FinalPath,
+                    message = "Identical content already stored; completed without storing a new copy."
+                });
+            }
+
+            return Ok(new { uploadId, path = result.FinalPath, status = result.Status, duplicate = false });
         }
         catch (InvalidOperationException ex)
         {
@@ -303,6 +317,10 @@ public class UploadController : ControllerBase
             received,
             receivedCount = received.Length,
             session.Checksum,
+            signatures = session.Status == UploadStatus.Completed
+                ? new { sha256 = session.Checksum, xxh128 = session.ContentXxh128 }
+                : null,
+            duplicateOf = session.DuplicateOfId,
             session.CreatedAt,
             session.CompletedAt,
             session.ExpiresAt,
@@ -355,7 +373,7 @@ public class UploadController : ControllerBase
         DateTimeOffset? lastModified = head.CompletedAt is { } completed
             ? new DateTimeOffset(DateTime.SpecifyKind(completed, DateTimeKind.Utc)) // SQLite returns Kind=Unspecified
             : null;
-        ContentTypes.TryGetContentType(head.FinalFileName, out var mediaType);
+        ContentTypes.TryGetContentType(FileSystemStorage.OriginalName(head.FinalFileName), out var mediaType);
         mediaType ??= "application/octet-stream";
 
         Response.Headers.ETag = etag.ToString();
