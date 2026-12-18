@@ -19,7 +19,7 @@ public class StoredCodecTests
         Assert.Equal(data.Length, compressed.Length);
     }
 
-    [Property(MaxTest = 200, Replay = "(12345,67890)")]
+    [Property(MaxTest = 200, Replay = "(12345,67891)")]
     public bool RoundTrips_random_input(byte[] data)
     {
         return CodecAssert.Decompress(Codec, CodecAssert.Compress(Codec, data)).AsSpan().SequenceEqual(data);

@@ -41,6 +41,10 @@ public static class CodecRegistry
     {
         var codecs = new ICodec?[(int)CodecId.ContextMixing + 1];
         codecs[(int)CodecId.Stored] = StoredCodec.Instance;
+        codecs[(int)CodecId.Rle] = RleCodec.Instance;
+        codecs[(int)CodecId.Huffman] = HuffmanCodec.Instance;
+        codecs[(int)CodecId.Lzss] = LzssCodec.Instance;
+        codecs[(int)CodecId.Deflate] = Deflate.DeflateCodec.Instance;
         return codecs;
     }
 }

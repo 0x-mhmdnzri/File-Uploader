@@ -12,6 +12,8 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <PackageReference Include="FsCheck.Xunit" Version="3.3.4" />
+    <!-- Reference CRC-32 to cross-check ours (tests only; Core stays dependency-free). -->
+    <PackageReference Include="System.IO.Hashing" Version="10.0.13" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Compressor.Core\Compressor.Core.csproj" />
