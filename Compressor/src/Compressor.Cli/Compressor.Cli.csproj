@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>cmp</AssemblyName>
+    <RootNamespace>Compressor.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Compressor.Core\Compressor.Core.csproj" />
+  </ItemGroup>
+</Project>

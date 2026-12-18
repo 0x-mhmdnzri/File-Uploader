@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+# Golden fixtures are byte-exact: never normalize.
+tests/Compressor.Tests/Golden/** binary

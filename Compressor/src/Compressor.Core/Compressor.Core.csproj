@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library. No PackageReference may ever be added here (hard constraint). -->
+  <PropertyGroup>
+    <RootNamespace>Compressor</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Compressor.Tests" />
+    <InternalsVisibleTo Include="Compressor.Benchmarks" />
+  </ItemGroup>
+  <!-- Guard the "no dependencies" rule at build time, not only in review. -->
+  <!-- SDK-implicit references (e.g. ILLink.Tasks for the AOT analyzers) are build tooling, not dependencies. -->
+  <Target Name="ForbidPackageReferences" BeforeTargets="Build">
+    <ItemGroup>
+      <_ExplicitPackage Include="@(PackageReference)" Condition="'%(PackageReference.IsImplicitlyDefined)' != 'true'" />
+    </ItemGroup>
+    <Error Condition="'@(_ExplicitPackage)' != ''" Text="Compressor.Core must not have package dependencies: @(_ExplicitPackage)" />
+  </Target>
+</Project>
