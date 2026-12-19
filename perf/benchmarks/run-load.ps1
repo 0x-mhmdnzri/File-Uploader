@@ -84,12 +84,14 @@ for ($run = 1; $run -le $Repeat; $run++) {
         $lg.ProcessorAffinity = [IntPtr]$LoadGenAffinity
         $lg.WaitForExit()
         Start-Sleep 2
+        # Compression backlog 2 s after the last request: stored files without a finished .cmpz.
+        $plainLeft = @(Get-ChildItem "$dataDir\final" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '\.(cmpz|pending)$' -and -not (Test-Path -LiteralPath "$($_.FullName).cmpz") }).Count
         Stop-Process -Id $ctr.Id -Force -ErrorAction SilentlyContinue
         Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue
         if (-not (Test-Path $tmp)) { throw "loadgen produced no result; see $WorkDir\loadgen.log" }
         $lat = Get-Content $tmp -Raw | ConvertFrom-Json
         $res = python "$PSScriptRoot\summarize_counters.py" $ctrCsv $lat.windowStart $lat.windowEnd | ConvertFrom-Json
-        $row = [ordered]@{ run = $run; commit = $commit }
+        $row = [ordered]@{ run = $run; commit = $commit; plainLeft = $plainLeft }
         $lat.PSObject.Properties | ForEach-Object { $row[$_.Name] = $_.Value }
         $res.PSObject.Properties | ForEach-Object { $row[$_.Name] = $_.Value }
         ($row | ConvertTo-Json -Compress) | Add-Content $out

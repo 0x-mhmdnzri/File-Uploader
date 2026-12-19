@@ -1,6 +1,6 @@
 # Results (Phases 3 to 5)
 
-Three fixes are applied on top of `088b9ae`, one commit each. ReadyToRun was measured but not applied.
+Four fixes are applied on top of `088b9ae`, one commit each. ReadyToRun was measured but not applied.
 Setup and baseline are in [BASELINE.md](BASELINE.md); the reasoning behind each fix is in [FINDINGS.md](FINDINGS.md).
 
 | # | Fix | Commit | Confirmed effect | Cost |
@@ -8,8 +8,9 @@ Setup and baseline are in [BASELINE.md](BASELINE.md); the reasoning behind each 
 | 1 | Compression level 6 -> 1 | `6b5a8d4` | CPU 98% -> 48% on compressible uploads, lower median completion time | Stored text about 11% larger |
 | 2 | Sequential merge instead of a mapped file | `57f183a` | Peak working set about 65-70 MiB lower | None seen at 64 MiB; larger files not tested |
 | 3 | `AddDbContextPool` | `ef49b92` | Allocation down 71% on status requests | `AppDbContext` must hold no per-request state |
+| 4 | Compression yields to completions | `9022314` | Slowest completions more than halved | Files are compressed slightly later |
 
-**No p99 improvement is proven for any fix.** `complete` has too few samples, and status p99 is inside the measurement noise.
+**Only fix 4 improves tail latency.** It is shown for p95 and max; 33 samples per run are too few for a separate p99. For fixes 1 to 3 no tail improvement is proven.
 
 ## How to read the numbers
 
@@ -64,6 +65,30 @@ Unique 64 MiB random files, 0.12/s.
 - CPU was lower in both runs, but the size of the gain is uncertain (2 to 10 points).
 - The no-op endpoint already shows a p99 of 9-17 ms, so latency changes of this size cannot be resolved here.
 
+## Fix 4: compression yields to completions
+
+64 MiB files, completed 3 s after upload. "Own thread" is the same build with `MaxPauseSeconds=0`.
+
+| Random files, 0.22/s, n=33 | Before | Own thread only | Own thread and pause |
+|---|---|---|---|
+| p50, ms | 852 / 947 | 905 / 961 | 883 / 929 |
+| p95, ms | 2367 / 2594 | 1522 / 1729 | 1130 / 1280 |
+| max, ms | 2597 / 2858 | 1565 / 1754 | 1197 / 1289 |
+| CPU % | 42.5 / 43.0 | 43.4 / 38.5 | 43.2 / 39.1 |
+| Files not yet compressed at the end | 2 / 2 | 2 / 2 | 2 / 2 |
+
+| Text files, 0.12/s, n=18 | Before | Own thread and pause |
+|---|---|---|
+| p50, ms | 1357 / 1182 | 913 / 885 |
+| max, ms | 3092 / 3861 | 1313 / 1700 |
+| CPU % | 52.9 / 51.3 | 54.9 / 52.0 |
+| Files not yet compressed at the end | 2 / 1 | 2 / 2 |
+
+- Both parts matter: the dedicated thread gives about two thirds of the gain at p95, the pause the rest.
+- The wait is capped at `Compression.MaxPauseSeconds` (30 s) per file, so steady completions delay compression but cannot stop it. The load tests never came near that cap.
+- Only completions on the same instance are seen. Chunk uploads do not pause compression.
+- Three new tests cover the pause with a single disk slot, the cap, and cancellation.
+
 ## Runtime tuning: ReadyToRun (not applied)
 
 Built outside the repository from `ef49b92` for `win-x64`.
@@ -84,17 +109,16 @@ Built outside the repository from `ef49b92` for `win-x64`.
 
 ## Tests
 
-| Suite | Before the fixes | After fixes 2 and 3 |
-|---|---|---|
-| WebApi | 41 / 41 | 45 / 45 (4 new) |
-| Compressor | 814 / 814 | 814 / 814 |
+| Suite | Before the fixes | After fixes 2 and 3 | After fix 4 |
+|---|---|---|---|
+| WebApi | 41 / 41 | 45 / 45 | 48 / 48 (7 new in total) |
+| Compressor | 814 / 814 | 814 / 814 | 814 / 814 |
 
 Both suites also passed after fix 1. The WebApi suite passed separately on fix 2 alone; the Compressor suite ran once for fixes 2 and 3, which do not touch that library.
 
 ## Still open
 
 - **Second SHA-256 (finding 4):** kept. It costs about 0.46 s of CPU per unique 64 MiB file, but it is the only check of the stored content against the original hash after the merge. Comparing with the merged file byte by byte would be cheaper and would miss merge errors.
-- **Completions that overlap background compression:** see below; no fix applied yet.
 - **Recovery loop re-hashes some uploads:** in 2 of 234 measured uploads the 5 s recovery loop took the job before the queue did, and hashed the parts again (1.2-1.4 s extra).
 - **Not measured:** Docker and Linux, mixed workloads, real user files, all fixes combined on every scenario.
 
@@ -118,9 +142,7 @@ Unique 64 MiB random files at 0.22/s, 33 samples per run, alternated.
 | p50, ms | 860 / 826 | 1535 / 1420 |
 | max, ms | 1202 / 1140 | 3927 / 3149 |
 
-Longer completions are also more likely to overlap something, so this is an association, not proof. With fresh uploads, the merge, flush, queue and database stages each have a median under 100 ms.
-
-**Hypothesis, not tested:** compression and its SHA-256 check run as one long synchronous job on the thread pool. With one core the pool starts with one thread, so a completion has to wait for both the core and a pool thread. Candidate fixes are a dedicated thread for compression, or pausing it while a completion is running.
+Longer completions are also more likely to overlap something, so this alone is an association. Fix 4 confirmed the cause: giving compression its own thread and a pause removed most of the tail. With fresh uploads, the merge, flush, queue and database stages each have a median under 100 ms.
 
 ## Reproduce
 
@@ -136,4 +158,4 @@ python perf/benchmarks/table.py perf/results/fix2-A.jsonl
 python perf/benchmarks/stage_report.py perf/results/stage/lead3-1.csv 17
 ```
 
-Raw data in `perf/results/`: `fix1-level6`, `fix1-level1`, `fix2-A` (before), `fix2-B` (after), `fix3-B` (before), `fix3-C` (after), `r2r-*`, `stage*`.
+Raw data in `perf/results/`: `fix1-level6`, `fix1-level1`, `fix2-A` (before), `fix2-B` (after), `fix3-B` (before), `fix3-C` (after), `r2r-*`, `stage*`, `pause-*`.
