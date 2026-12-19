@@ -251,12 +251,11 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         if (_options.Compression is { Enabled: true, Background: false })
             return MergeCompressedAsync(uploadId, fileName, totalChunks, totalSize, computeHash, ct);
 
-        if (!computeHash)
-            return MergeParallelThenHashAsync(uploadId, fileName, totalChunks, totalSize, chunkSize, hash: false, ct);
-
+        // The sequential pass copies through one pooled buffer. The parallel path maps the file, and its
+        // dirty mapped pages (MergeParallelism x chunk size) count as working set.
         return _options.SinglePassMergeAndHash
-            ? MergeSinglePassAsync(uploadId, fileName, totalChunks, totalSize, ct)
-            : MergeParallelThenHashAsync(uploadId, fileName, totalChunks, totalSize, chunkSize, hash: true, ct);
+            ? MergeSinglePassAsync(uploadId, fileName, totalChunks, totalSize, chunkSize, computeHash, ct)
+            : MergeParallelThenHashAsync(uploadId, fileName, totalChunks, totalSize, chunkSize, computeHash, ct);
     }
 
     private async Task<(string Path, string Sha256Hex)> MergeSinglePassAsync(
@@ -264,6 +263,8 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         string fileName,
         int totalChunks,
         long totalSize,
+        int chunkSize,
+        bool hash,
         CancellationToken ct)
     {
         Directory.CreateDirectory(_options.FinalPath);
@@ -285,7 +286,7 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
 
                 finalFs.SetLength(totalSize);
 
-                using var sha = SHA256.Create();
+                using var sha = hash ? SHA256.Create() : null;
                 long written = 0;
 
                 for (var i = 0; i < totalChunks; i++)
@@ -303,22 +304,33 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                         bufferSize: BufferSize,
                         options: FileOptions.Asynchronous | FileOptions.SequentialScan);
 
+                    // Without a hash of the result, a wrong-sized part is the only sign of a bad merge.
+                    var expectedLen = i == totalChunks - 1 ? totalSize - (long)i * chunkSize : chunkSize;
+                    if (!hash && partFs.Length != expectedLen)
+                        throw new InvalidOperationException($"Chunk {i} length {partFs.Length} != expected {expectedLen}.");
+
                     int read;
                     while ((read = await partFs.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
                     {
                         await finalFs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                        sha.TransformBlock(buffer, 0, read, null, 0);
+                        sha?.TransformBlock(buffer, 0, read, null, 0);
                         written += read;
                     }
                 }
 
                 await finalFs.FlushAsync(ct).ConfigureAwait(false);
+                // The parts are deleted after the merge. The mapped path flushed its views to disk first; keep that.
+                if (!hash)
+                    finalFs.Flush(flushToDisk: true);
 
                 if (written != totalSize)
                 {
                     throw new InvalidOperationException(
                         $"Single-pass merge size mismatch. Expected {totalSize}, wrote {written}.");
                 }
+
+                if (sha is null)
+                    return (finalPath, string.Empty);
 
                 sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
                 var hex = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
