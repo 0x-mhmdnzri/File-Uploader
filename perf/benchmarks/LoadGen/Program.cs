@@ -9,6 +9,8 @@
 // --payload random (default, incompressible) | text (compressible)
 // --content unique (default): every chunk of every file differs (16-byte header: run id, file, chunk),
 //   so server-side dedup never matches. same: every file has identical bytes (the dedup-hit path).
+// --upload-lead 0 (default): complete uploads every file during setup, so the parts may have left the
+//   OS file cache by the time they are completed. N > 0: upload each file N seconds before its complete.
 // Scenarios:
 //   chunk         PUT a chunk of --chunk-mib into pre-created sessions (sessions are aborted when full)
 //   complete      POST complete on pre-uploaded sessions of --chunks x --chunk-mib; latency ends when
@@ -121,14 +123,35 @@ switch (scenario)
     {
         var ids = new string[total];
         Console.WriteLine($"setup: uploading {total} files of {chunksPerFile} x {chunkBytes >> 20} MiB");
-        await Parallel.ForAsync(0L, total, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (s, _) =>
+        var lead = double.Parse(Opt("upload-lead", "0"), CultureInfo.InvariantCulture);
+        var uploaded = new TaskCompletionSource[total];
+        for (var s = 0; s < total; s++) uploaded[s] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Upload(long s)
         {
-            ids[s] = await Initiate((long)chunksPerFile * chunkBytes, chunkBytes);
-            for (var c = 0; c < chunksPerFile; c++)
-                await Put(ids[s], c, payload, chunkBytes, s);
+            try
+            {
+                ids[s] = await Initiate((long)chunksPerFile * chunkBytes, chunkBytes);
+                for (var c = 0; c < chunksPerFile; c++)
+                    await Put(ids[s], c, payload, chunkBytes, s);
+                uploaded[s].SetResult();
+            }
+            catch (Exception ex) { uploaded[s].SetException(ex); }
+        }
+        var upfront = lead > 0 ? Math.Min(total, (long)Math.Ceiling(lead * rate) + 1) : total;
+        await Parallel.ForAsync(0L, upfront, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (s, _) => await Upload(s));
+        _ = Task.Run(async () =>
+        {
+            var clock = Stopwatch.StartNew(); // starts with the schedule below, within milliseconds
+            for (var s = upfront; s < total; s++)
+            {
+                var wait = s / rate - lead - clock.Elapsed.TotalSeconds;
+                if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait));
+                await Upload(s);
+            }
         });
         op = async i =>
         {
+            await uploaded[i].Task;
             using (var r = await http.PostAsync($"/api/uploads/{ids[i]}/complete", new StringContent("")))
                 if ((int)r.StatusCode >= 400) throw new Exception($"complete {r.StatusCode}");
             while (true)

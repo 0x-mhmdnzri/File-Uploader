@@ -81,6 +81,8 @@ Files up to 256 MiB are hashed in the request so a duplicate gets an immediate 2
 
 ## 7. Unexplained waiting
 
+**Since explained:** mostly parts read back from disk because the load generator uploaded them minutes earlier. See [RESULTS.md](RESULTS.md).
+
 Random-content completions take 2-2.7 s at 20-40% CPU, against 0.9 s at 0.06/s. Compression is not the whole cause (one run without it was just as slow), and the disk counters showed about 80% idle or more. VM disk counters may hide host contention. Needs per-stage timing before any fix.
 
 ## Not worth changing

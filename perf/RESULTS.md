@@ -93,9 +93,34 @@ Both suites also passed after fix 1. The WebApi suite passed separately on fix 2
 
 ## Still open
 
-- **Second SHA-256 (finding 4):** about 0.46 s of CPU per unique 64 MiB file could be saved by verifying with XXH128. That check detects corruption but is not cryptographic, so it needs an explicit decision.
-- **Slow completions of random files (finding 7):** still unexplained. At 0.12/s the baseline showed a p50 of 1.9-2.2 s; the same unmodified path showed 0.8-1.0 s in the fix 2 "before" runs. The environment therefore varies about twofold between sessions, so compare only runs that were alternated. Per-stage timing is the next step.
+- **Second SHA-256 (finding 4):** kept. It costs about 0.46 s of CPU per unique 64 MiB file, but it is the only check of the stored content against the original hash after the merge. Comparing with the merged file byte by byte would be cheaper and would miss merge errors.
+- **Completions that overlap background compression:** see below; no fix applied yet.
+- **Recovery loop re-hashes some uploads:** in 2 of 234 measured uploads the 5 s recovery loop took the job before the queue did, and hashed the parts again (1.2-1.4 s extra).
 - **Not measured:** Docker and Linux, mixed workloads, real user files, all fixes combined on every scenario.
+
+## Why some completions were slow (finding 7)
+
+Measured with a temporary build that logs each stage; that logging is not in the application.
+Unique 64 MiB random files at 0.22/s, 33 samples per run, alternated.
+
+| | Uploaded minutes before complete (used by all earlier runs) | Uploaded 3 s before complete |
+|---|---|---|
+| Complete p50, ms | 2353 / 2641 | 926 / 922 |
+| Complete max, ms | 4112 / 5263 | 4004 / 3208 |
+| Reading the parts, p50 ms | 1166 / 1436 | 61 / 57 |
+| Hashing the parts, p50 ms | 805 / 719 | 619 / 585 |
+
+1. **The slow median came from the load generator.** It uploaded every file during setup, so the parts were read back from disk instead of memory. A client that completes right after uploading sees about 0.9 s, mostly hashing. The `complete` medians in BASELINE.md are therefore too high for that case. They still apply when parts have left the file cache. The before/after comparisons above used the same method on both sides.
+2. **The slow tail is real and goes with background compression.** With fresh uploads:
+
+| | Not overlapping compression (24 per run) | Overlapping (9 per run) |
+|---|---|---|
+| p50, ms | 860 / 826 | 1535 / 1420 |
+| max, ms | 1202 / 1140 | 3927 / 3149 |
+
+Longer completions are also more likely to overlap something, so this is an association, not proof. With fresh uploads, the merge, flush, queue and database stages each have a median under 100 ms.
+
+**Hypothesis, not tested:** compression and its SHA-256 check run as one long synchronous job on the thread pool. With one core the pool starts with one thread, so a completion has to wait for both the core and a pool thread. Candidate fixes are a dedicated thread for compression, or pausing it while a completion is running.
 
 ## Reproduce
 
@@ -106,6 +131,9 @@ Both suites also passed after fix 1. The WebApi suite passed separately on fix 2
 ./perf/benchmarks/run-load.ps1 -Scenario complete    -Rates 0.12 -Duration 150 -Warmup 75 -AppDir <publish> -CommitLabel <commit> -Label fix2-A
 ./perf/benchmarks/run-load.ps1 -Scenario status-head -Rates 280  -Duration 30  -Warmup 75 -AppDir <publish> -CommitLabel <commit> -Label fix3-B
 python perf/benchmarks/table.py perf/results/fix2-A.jsonl
+# Complete right after upload
+./perf/benchmarks/run-load.ps1 -Scenario complete -Rates 0.22 -Duration 150 -Warmup 75 -LoadGenArgs "--upload-lead 3" -Label stage-lead3
+python perf/benchmarks/stage_report.py perf/results/stage/lead3-1.csv 17
 ```
 
-Raw data in `perf/results/`: `fix1-level6`, `fix1-level1`, `fix2-A` (before), `fix2-B` (after), `fix3-B` (before), `fix3-C` (after), `r2r-*`.
+Raw data in `perf/results/`: `fix1-level6`, `fix1-level1`, `fix2-A` (before), `fix2-B` (after), `fix3-B` (before), `fix3-C` (after), `r2r-*`, `stage*`.

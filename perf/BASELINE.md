@@ -2,6 +2,8 @@
 
 Application commit: `088b9ae`, no uncommitted changes in `WebApi/`. Date: 2026-12-18. Every cell reads run 1 / run 2.
 
+**Correction:** the `complete` latencies below are for parts uploaded minutes earlier and read back from disk. Completing right after upload has a p50 near 0.9 s at 0.22/s; see [RESULTS.md](RESULTS.md).
+
 ## Environment and load
 
 | | |
