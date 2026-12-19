@@ -46,6 +46,8 @@ public sealed class DedupAndCompressionTests : IDisposable
             return ValueTask.CompletedTask;
         }
 
+        public CompleteJob? FindQueued(Guid uploadId) => Jobs.FirstOrDefault(j => j.UploadId == uploadId);
+
         public async IAsyncEnumerable<CompleteJob> ReadAllAsync([EnumeratorCancellation] CancellationToken ct)
         {
             await Task.CompletedTask;
@@ -71,6 +73,17 @@ public sealed class DedupAndCompressionTests : IDisposable
             return new CompressionBackgroundService(
                 services.GetRequiredService<IServiceScopeFactory>(), Storage,
                 TestOptions.Create(Options), NullLogger<CompressionBackgroundService>.Instance);
+        }
+
+        /// <summary>The complete-job worker (queue reader and recovery loop), wired to this harness.</summary>
+        public CompleteBackgroundService CompleteWorker(ICompleteJobQueue queue)
+        {
+            var services = new ServiceCollection()
+                .AddSingleton<IUploadRepository>(Repo)
+                .AddSingleton<IUploadService>(Service)
+                .BuildServiceProvider();
+            return new CompleteBackgroundService(
+                queue, services.GetRequiredService<IServiceScopeFactory>(), NullLogger<CompleteBackgroundService>.Instance);
         }
 
         /// <summary>Initiate, send every chunk, complete; runs the background job if one was queued.</summary>
@@ -132,6 +145,68 @@ public sealed class DedupAndCompressionTests : IDisposable
         while (sb.Length < size)
             sb.Append(words[rng.Next(words.Length)]).Append(rng.Next(10) == 0 ? ".\n" : " ");
         return Encoding.ASCII.GetBytes(sb.ToString()[..size]);
+    }
+
+    /// <summary>An upload that was accepted by complete and whose job is still waiting in the queue.</summary>
+    private static async Task<(Guid Id, CompleteJob Job)> AcceptedUploadAsync(Harness h, byte[] data)
+    {
+        var id = (await h.Service.InitiateAsync("data.txt", data.Length, data.Length)).Session.Id;
+        Assert.True(await h.Storage.PublishChunkAsync(id, 0, new MemoryStream(data), data.Length, () => { }, default));
+        Assert.True((await h.Service.CompleteAsync(id)).AcceptedForBackground);
+        Assert.True(h.Queue.Jobs.TryDequeue(out var job));
+        return (id, job);
+    }
+
+    [Fact]
+    public async Task RecoveryUsesTheSignaturesOfAQueuedJob()
+    {
+        using var h = Create();
+        var data = Text(50_000);
+        var (id, job) = await AcceptedUploadAsync(h, data);
+        Assert.NotNull(job.Signatures);
+
+        // Marked signatures: if recovery hashed the parts again, the stored checksum would be the real one.
+        var marked = job.Signatures.Value with { Sha256 = new string('a', 64) };
+        var queue = new ChannelCompleteJobQueue();
+        await queue.EnqueueAsync(job with { Signatures = marked });
+        await h.CompleteWorker(queue).RecoverOnceAsync(default);
+
+        var session = await h.Repo.GetAsync(id);
+        Assert.Equal(UploadStatus.Completed, session!.Status);
+        Assert.Equal(marked.Sha256, session.Checksum);
+        Assert.Equal(data, await h.ReadAllAsync(id));
+    }
+
+    [Fact]
+    public async Task RecoveryHashesAndCompletesAnUploadWhoseJobWasLostInACrash()
+    {
+        using var h = Create();
+        var data = Text(50_000);
+        var (id, job) = await AcceptedUploadAsync(h, data);
+
+        await h.CompleteWorker(new ChannelCompleteJobQueue()).RecoverOnceAsync(default); // new process: empty queue
+
+        var session = await h.Repo.GetAsync(id);
+        Assert.Equal(UploadStatus.Completed, session!.Status);
+        Assert.Equal(job.Signatures!.Value.Sha256, session.Checksum);
+        Assert.Equal(data, await h.ReadAllAsync(id));
+    }
+
+    [Fact]
+    public async Task QueueForgetsAJobOnlyAfterItWasProcessed()
+    {
+        var queue = new ChannelCompleteJobQueue();
+        var job = new CompleteJob(Guid.NewGuid(), null, DateTimeOffset.UtcNow);
+        await queue.EnqueueAsync(job);
+        Assert.Same(job, queue.FindQueued(job.UploadId));
+
+        await using (var reader = queue.ReadAllAsync(default).GetAsyncEnumerator())
+        {
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Same(job, queue.FindQueued(job.UploadId));
+        }
+
+        Assert.Null(queue.FindQueued(job.UploadId));
     }
 
     private string[] FinalFiles() =>
