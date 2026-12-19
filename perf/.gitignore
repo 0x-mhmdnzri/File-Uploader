@@ -1,0 +1,2 @@
+# Large .nettrace captures; regenerate with perf/benchmarks/profile.ps1
+results/traces/

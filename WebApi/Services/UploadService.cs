@@ -16,7 +16,6 @@ public class UploadService : IUploadService
     private readonly IUploadRepository _repo;
     private readonly IFileStorage _storage;
     private readonly IUploadEventPublisher _events;
-    private readonly IReceivedChunkCache _receivedCache;
     private readonly ISessionCache _sessionCache;
     private readonly IAuditLogger _audit;
     private readonly StorageOptions _options;
@@ -28,7 +27,6 @@ public class UploadService : IUploadService
         IUploadRepository repo,
         IFileStorage storage,
         IUploadEventPublisher events,
-        IReceivedChunkCache receivedCache,
         ISessionCache sessionCache,
         IAuditLogger audit,
         IOptions<StorageOptions> options,
@@ -39,7 +37,6 @@ public class UploadService : IUploadService
         _repo = repo;
         _storage = storage;
         _events = events;
-        _receivedCache = receivedCache;
         _sessionCache = sessionCache;
         _audit = audit;
         _options = options.Value;
@@ -151,7 +148,6 @@ public class UploadService : IUploadService
         // Pre-create part directory so the first chunk PUT avoids mkdir on the hot path (perf 2.4)
         await _storage.EnsureSessionDirectoriesAsync(session.Id, ct);
 
-        _receivedCache.GetOrCreate(session.Id);
         _sessionCache.Set(session);
         _metrics.RecordInitiated();
 
@@ -186,7 +182,6 @@ public class UploadService : IUploadService
 
     public Task MarkChunkReceivedAsync(Guid uploadId, int chunkIndex, CancellationToken ct = default)
     {
-        _receivedCache.Mark(uploadId, chunkIndex);
         _metrics.RecordChunkUploaded();
         return Task.CompletedTask;
     }
@@ -199,7 +194,7 @@ public class UploadService : IUploadService
                      ?? throw new InvalidOperationException($"Upload session {uploadId} not found");
 
         if (session.Status == UploadStatus.Completed)
-            return CompleteResult.Done(session.FinalFileName ?? session.FileName);
+            return CompleteResult.Done(session.FinalFileName ?? session.FileName, session.DuplicateOfId);
 
         if (session.Status == UploadStatus.Completing)
         {
@@ -220,7 +215,7 @@ public class UploadService : IUploadService
             {
                 var current = await _repo.GetAsync(uploadId, ct);
                 if (current?.Status == UploadStatus.Completed)
-                    return CompleteResult.Done(current.FinalFileName ?? current.FileName);
+                    return CompleteResult.Done(current.FinalFileName ?? current.FileName, current.DuplicateOfId);
                 if (current?.Status == UploadStatus.Completing)
                     return CompleteResult.Background();
                 throw new InvalidOperationException("Upload all chunks before completing the upload.");
@@ -234,7 +229,7 @@ public class UploadService : IUploadService
                       ?? throw new InvalidOperationException($"Upload session {uploadId} not found");
 
             if (session.Status == UploadStatus.Completed)
-                return CompleteResult.Done(session.FinalFileName ?? session.FileName);
+                return CompleteResult.Done(session.FinalFileName ?? session.FileName, session.DuplicateOfId);
 
             // Another node (or this one) holds the Completing lease
             if (session.Status == UploadStatus.Completing)
@@ -243,9 +238,42 @@ public class UploadService : IUploadService
             throw new InvalidOperationException($"Cannot complete session in status {session.Status}");
         }
 
+        // Small uploads: hash the parts now so a duplicate completes in this request (200 + existing id).
+        PartSignatures? signatures = null;
+        if (_options.DeduplicateOnComplete && _storage is FileSystemStorage fileSystem &&
+            session.TotalSize <= _options.InlineDedupMaxBytes)
+        {
+            // The lock keeps the recovery loop from merging this upload while we hash it.
+            using var lease = fileSystem.TryAcquireWriteLock(uploadId);
+            using var busy = fileSystem.BeginCompletion();
+            if (lease is not null)
+            {
+                try
+                {
+                    signatures = await fileSystem.ComputePartSignaturesAsync(uploadId, session.TotalChunks, ct);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException)
+                {
+                    // The background job repeats the pass and owns the failure handling.
+                    _logger.LogWarning(ex, "Inline signature pass failed for {UploadId}; deferring to background", uploadId);
+                }
+            }
+
+            if (lease is not null && signatures is not null)
+            {
+                var expected = NormalizeChecksum(checksum) ?? session.Checksum;
+                if (SignatureMatchesClaim(signatures.Value, expected) &&
+                    await FindDuplicateAsync(signatures.Value, ct) is { } existing &&
+                    await FinishAsDuplicateAsync(session, existing, signatures.Value, ct) is { } originalId)
+                {
+                    return CompleteResult.Done(existing.FinalFileName!, originalId);
+                }
+            }
+        }
+
         // Fast path: CAS acquired → enqueue heavy work and return 202 immediately (perf 1.4)
         await _completeQueue.EnqueueAsync(
-            new CompleteJob(uploadId, checksum, DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);
+            new CompleteJob(uploadId, checksum, DateTimeOffset.UtcNow, signatures), CancellationToken.None).ConfigureAwait(false);
 
         _logger.LogDebug(
             "Complete job enqueued for {UploadId}; client should poll /status", uploadId);
@@ -263,6 +291,7 @@ public class UploadService : IUploadService
         using var lease = (_storage as FileSystemStorage)?.TryAcquireWriteLock(uploadId);
         if (_storage is FileSystemStorage && lease is null)
             return;
+        using var busy = (_storage as FileSystemStorage)?.BeginCompletion();
 
         var checksum = job.ClientChecksum;
         var sw = Stopwatch.StartNew();
@@ -297,7 +326,6 @@ public class UploadService : IUploadService
         {
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             var sample = missing.OrderBy(x => x).Take(20).ToArray();
             _logger.LogWarning(
@@ -312,7 +340,6 @@ public class UploadService : IUploadService
         {
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _logger.LogWarning(
                 "Complete job {UploadId}: size mismatch expected={Expected} got={Got}",
@@ -323,7 +350,32 @@ public class UploadService : IUploadService
         }
 
         var expectedChecksum = NormalizeChecksum(checksum) ?? session.Checksum;
-        var computeHash = _options.AlwaysComputeFullChecksum || expectedChecksum is not null;
+
+        // Two-signature dedup: hash the parts before writing anything; a duplicate stores nothing.
+        var signatures = job.Signatures;
+        if (_options.DeduplicateOnComplete && _storage is FileSystemStorage fileSystem)
+        {
+            try
+            {
+                signatures ??= await fileSystem.ComputePartSignaturesAsync(uploadId, session.TotalChunks, ct);
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Retrying signature pass for upload {UploadId} on recovery", uploadId);
+                return;
+            }
+
+            if (SignatureMatchesClaim(signatures.Value, expectedChecksum) &&
+                await FindDuplicateAsync(signatures.Value, ct) is { } existing)
+            {
+                if (await FinishAsDuplicateAsync(session, existing, signatures.Value, ct) is not null)
+                    _metrics.RecordCompleteJobDuration(sw.Elapsed.TotalMilliseconds);
+                return;
+            }
+        }
+
+        // Already hashed by the signature pass: the merge only has to copy (and compress).
+        var computeHash = signatures is null && (_options.AlwaysComputeFullChecksum || expectedChecksum is not null);
 
         string finalPath;
         string actualChecksum;
@@ -338,6 +390,8 @@ public class UploadService : IUploadService
                 session.ChunkSize,
                 computeHash,
                 ct);
+            if (signatures is { } known)
+                actualChecksum = known.Sha256;
             signatureMatches = await HasExpectedSignatureAsync(session.FileName, finalPath, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -355,7 +409,6 @@ public class UploadService : IUploadService
             _logger.LogError(ex, "Merge failed for upload {UploadId}", uploadId);
             await _repo.TryFailCompleteAsync(uploadId, session.Checksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _audit.UploadFailed(uploadId, session.FileName, "merge_failed", session.ClientIp);
             await SafePublishFailedAsync(session, "merge_failed", ct);
@@ -374,7 +427,6 @@ public class UploadService : IUploadService
 
             await _repo.TryFailCompleteAsync(uploadId, actualChecksum, ct);
             _sessionCache.Remove(uploadId);
-            _receivedCache.Remove(uploadId);
             _metrics.RecordFailed();
             _audit.UploadFailed(uploadId, session.FileName, reason, session.ClientIp);
             await SafePublishFailedAsync(session, reason, ct);
@@ -392,8 +444,11 @@ public class UploadService : IUploadService
             var sampleBytes = _options.ContentSampleBytes > 0
                 ? _options.ContentSampleBytes
                 : ContentFingerprint.DefaultSampleBytes;
-            fingerprintToStore = await ContentFingerprint.ComputeFromFileAsync(
-                finalPath, session.TotalSize, sampleBytes, ct);
+            // Through the storage so a compressed file is sampled from its original bytes.
+            await using var content = await _storage.OpenFinalFileAsync(finalName, ct)
+                ?? throw new FileNotFoundException("Final file missing", finalName);
+            fingerprintToStore = await ContentFingerprint.ComputeFromStreamAsync(
+                content, session.TotalSize, sampleBytes, ct);
         }
         catch (Exception ex)
         {
@@ -401,7 +456,7 @@ public class UploadService : IUploadService
         }
 
         var finished = await _repo.TryFinishCompleteAsync(
-            uploadId, finalName, checksumToStore, fingerprintToStore, ct);
+            uploadId, finalName, checksumToStore, fingerprintToStore, signatures?.Xxh128, ct: ct);
         if (!finished)
         {
             _logger.LogError(
@@ -417,13 +472,13 @@ public class UploadService : IUploadService
         }
 
         _metrics.RecordCompleted(session.TotalSize);
-        _receivedCache.Remove(uploadId);
         _sessionCache.Remove(uploadId);
 
         session.Status = UploadStatus.Completed;
         session.FinalFileName = finalName;
         session.Checksum = checksumToStore;
         session.ContentFingerprint = fingerprintToStore;
+        session.ContentXxh128 = signatures?.Xxh128;
         session.CompletedAt = DateTime.UtcNow;
 
         _audit.UploadCompleted(
@@ -435,6 +490,67 @@ public class UploadService : IUploadService
 
         await SafePublishCompletedAsync(session, ct);
         _metrics.RecordCompleteJobDuration(sw.Elapsed.TotalMilliseconds);
+    }
+
+    /// <summary>A client-declared SHA-256 (if any) must match before content is treated as known.</summary>
+    private static bool SignatureMatchesClaim(PartSignatures signatures, string? expectedSha256) =>
+        expectedSha256 is null || string.Equals(signatures.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A Completed upload with the same size, SHA-256 and XXH128 whose stored file still exists.
+    /// Both digests are computed by this server from the received bytes; nothing the client claims is trusted.
+    /// </summary>
+    private async Task<UploadSession?> FindDuplicateAsync(PartSignatures signatures, CancellationToken ct)
+    {
+        var hit = await _repo.FindCompletedBySignaturesAsync(signatures.Sha256, signatures.Xxh128, signatures.Length, ct);
+        if (hit?.FinalFileName is null)
+            return null;
+        if (await _storage.FinalObjectExistsAsync(hit.FinalFileName, hit.TotalSize, ct))
+            return hit;
+
+        _logger.LogWarning(
+            "Duplicate match {ExistingId} has no stored file ({File}); storing this upload normally",
+            hit.Id, hit.FinalFileName);
+        return null;
+    }
+
+    /// <summary>
+    /// Completes <paramref name="session"/> as a pointer to the stored file of <paramref name="existing"/>,
+    /// deletes the received parts, and returns the id of the upload that owns the file
+    /// (null if another node finished this session first).
+    /// </summary>
+    private async Task<Guid?> FinishAsDuplicateAsync(
+        UploadSession session, UploadSession existing, PartSignatures signatures, CancellationToken ct)
+    {
+        var originalId = existing.DuplicateOfId ?? existing.Id;
+        var finalName = existing.FinalFileName!;
+        var finished = await _repo.TryFinishCompleteAsync(
+            session.Id, finalName, signatures.Sha256, existing.ContentFingerprint,
+            signatures.Xxh128, originalId, ct);
+        if (!finished)
+            return null;
+
+        try { await _storage.DeleteTempFolderAsync(session.Id, CancellationToken.None); }
+        catch (IOException ex) { _logger.LogWarning(ex, "Could not remove parts for {UploadId}", session.Id); }
+
+        _sessionCache.Remove(session.Id);
+        _metrics.RecordCompleted(session.TotalSize);
+
+        session.Status = UploadStatus.Completed;
+        session.FinalFileName = finalName;
+        session.Checksum = signatures.Sha256;
+        session.ContentXxh128 = signatures.Xxh128;
+        session.ContentFingerprint = existing.ContentFingerprint;
+        session.DuplicateOfId = originalId;
+        session.CompletedAt = DateTime.UtcNow;
+
+        _audit.UploadCompleted(session.Id, session.FileName, finalName, session.TotalSize, session.ClientIp);
+        _logger.LogInformation(
+            "Upload {UploadId} is a duplicate of {ExistingId} (size={Size}, sha256={Sha256}, xxh128={Xxh128}); nothing stored",
+            session.Id, originalId, session.TotalSize, signatures.Sha256, signatures.Xxh128);
+
+        await SafePublishCompletedAsync(session, ct);
+        return originalId;
     }
 
     private async Task<bool> HasExpectedSignatureAsync(string fileName, string finalPath, CancellationToken ct)
@@ -490,7 +606,6 @@ public class UploadService : IUploadService
         }
 
         await _storage.DeleteTempFolderAsync(uploadId, ct);
-        _receivedCache.Remove(uploadId);
         _sessionCache.Remove(uploadId);
         _metrics.RecordAborted();
 
@@ -518,6 +633,9 @@ public class UploadService : IUploadService
             _sessionCache.Set(session);
         return session;
     }
+
+    public Task<UploadSessionHead?> GetHeadAsync(Guid uploadId, CancellationToken ct = default) =>
+        _repo.GetHeadAsync(uploadId, ct);
 
     private async Task EnforceQuotaAsync(long totalSize, string? clientIp, CancellationToken ct)
     {

@@ -2,7 +2,7 @@
 
 **S3-inspired, own data-plane file service** for very large uploads — resumable, parallel, multi-instance ready, **integrity-first**.
 
-[![.NET](https://img.shields.io/badge/.NET-9-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![Architecture](https://img.shields.io/badge/architecture-hexagonal-0ea5e9)](#architecture)
 [![Integrity](https://img.shields.io/badge/integrity-server%20SHA--256%20always-dc2626)](#consistency-vs-integrity)
 [![Multi-instance](https://img.shields.io/badge/multi--instance-CAS%20%2B%20shared%20store-16a34a)](#multi-instance-p4)
@@ -10,12 +10,13 @@
 [![Proofs](https://img.shields.io/badge/proofs-unit%20%2B%20HTTP%20%2B%20CI-8b5cf6)](#proofs--quality)
 [![Branch](https://img.shields.io/badge/branch-dev-blue)](https://github.com/0x-mhmdnzri/File-Uploader/tree/dev)
 
-> Upload **5 GB – 20 GB+** with chunked parallel transfers, **disk-as-truth** part verification, **Postgres CAS** so only one node merges under a load balancer, and **mandatory server-side SHA-256** so content integrity is never optional — **no sticky sessions required**.
+> Upload **5 GB – 20 GB+** with chunked parallel transfers, **disk-as-truth** part verification, **SQLite CAS** so only one node merges under a load balancer, and **mandatory server-side SHA-256** so content integrity is never optional — **no sticky sessions required**.
 
 ---
 
 ## Table of contents
 
+- [تغییرات اخیر: SQLite، فشرده‌سازی و حذف فایل تکراری](#recent-changes)
 - [Why this project](#why-this-project)
 - [Consistency vs integrity](#consistency-vs-integrity)
 - [Feature matrix](#feature-matrix)
@@ -31,6 +32,85 @@
 - [Configuration](#configuration)
 - [Documentation map](#documentation-map)
 - [Roadmap](#roadmap)
+
+---
+
+<a id="recent-changes"></a>
+## تغییرات اخیر: SQLite، فشرده‌سازی و حذف فایل تکراری
+
+همه‌ی این تغییرات روی branch `perf/memory-docker-sqlite` کامیت شده‌اند.
+
+### ۱. حذف MongoDB و PostgreSQL؛ فقط SQLite
+- پکیج‌های `MongoDB.Driver` و `Npgsql`، ریپازیتوری و health check مونگو، و مسیر `--import-mongo` حذف شدند.
+- `Database:Provider` فقط `Sqlite` را می‌پذیرد؛ هر مقدار دیگری برنامه را موقع شروع متوقف می‌کند.
+- حالت multi-instance فقط روی یک میزبان با volume محلی مجاز است و باید `MultiInstance:SqliteSingleHostAcknowledged=true` تنظیم شود.
+- Dockerfile، فایل‌های compose، اسکریپت proof و مستندات (از جمله `docs/REDIS.md`) به‌روز شدند.
+
+### ۲. کتابخانه‌ی فشرده‌سازی `Compressor.Core` (از صفر، بدون وابستگی)
+در پوشه‌ی [`Compressor/`](Compressor/README.md). این کتابخانه بدون کپی از zlib، zstd یا LZMA SDK نوشته شده.
+- **کدک‌ها:** `stored`، `rle`، `huffman` (canonical، با طول محدود به روش package-merge)، `lzss` (hash chain + lazy) و `deflate`.
+  خروجی `deflate` با zlib و `System.IO.Compression` در هر دو جهت سازگار است و wrapperهای gzip و zlib هم دارد.
+- **کانتینر `.cmpz`:** بلوک‌های مستقل ۱ مگابایتی، هر بلوک با CRC32C، به‌همراه index و footer.
+  به همین خاطر Range فقط بلوک‌های لازم را باز می‌کند و فشرده‌سازی موازی ممکن است.
+- **حالت `auto`:** فرمت‌های از قبل فشرده (JPEG، PNG، ZIP، MP4 و…) و داده‌ی تصادفی را خام نگه می‌دارد و بقیه را با DEFLATE فشرده می‌کند.
+- **ایمنی ورودی:** دیکدر ورودی را خصمانه فرض می‌کند. هر ورودی خراب فقط `InvalidDataException` می‌دهد، و محدودیت خروجی و حافظه جلوی decompression bomb را می‌گیرد.
+- **CLI:** `cmp codecs | compress | decompress | pack | unpack`.
+- **مستندات:** [FORMAT.md](Compressor/docs/FORMAT.md)، [ALGORITHMS.md](Compressor/docs/ALGORITHMS.md)، [RESULTS.md](Compressor/docs/RESULTS.md).
+- **تست:** ۸۱۳ تست شامل round-trip، سازگاری با .NET، ورودی خراب، bomb و property test. اسکریپت `Compressor/build.ps1` (یا `build.sh`) format، build و تست را اجرا می‌کند.
+- **هنوز انجام نشده:** range coder، FSE، BWT، LZMA، PPM، context mixing، BT4 match finder و FastCDC.
+
+### ۳. فشرده‌سازی خودکار فایل‌های آپلودشده (worker پس‌زمینه)
+- `complete` فقط تکه‌ها را merge و هش می‌کند، پس کاربر سریع `Completed` می‌گیرد.
+- سرویس `CompressionBackgroundService` داخل خود برنامه اجرا می‌شود و هر ۱۰ ثانیه فایل‌های فشرده‌نشده را به `.cmpz` تبدیل می‌کند. فایل‌های قدیمی‌تر هم شامل این کار می‌شوند و لازم نیست چیزی را دستی اجرا کنید.
+- قبل از جایگزینی، فایل `.cmpz` کامل دیکد می‌شود و طول و SHA-256 آن با دیتابیس مقایسه می‌شود. اگر بررسی رد شود، فایل خام دست‌نخورده می‌ماند.
+- اول رکوردهای دیتابیس به نام جدید اشاره می‌کنند (هم فایل اصلی، هم تکراری‌ها). فایل خام بعد از ۱۲۰ ثانیه حذف می‌شود تا دانلودهای در جریان قطع نشوند.
+- دانلود، `HEAD`، `Range` و `If-Range` همیشه بایت‌های اصلی را برمی‌گردانند. Content-Length و ETag تغییر نمی‌کنند.
+- فایل‌های بالای ۲۵۶ مگابایت با سطح ۱ (سریع‌تر) فشرده می‌شوند.
+- این کار بعد از crash از همان‌جا ادامه پیدا می‌کند، و در حالت multi-instance هر فایل با یک قفل فقط توسط یک node فشرده می‌شود.
+
+### ۴. حذف فایل تکراری با امضای دوگانه (سمت سرور)
+- **روش:** موقع `complete`، سرور روی بایت‌های دریافتی دو هش مستقل SHA-256 و XXH128 حساب می‌کند. فایل وقتی تکراری است که اندازه و هر دو هش با یک آپلود Completed یکی باشند و فایلش روی دیسک موجود باشد. در این حالت چیزی ذخیره نمی‌شود و تکه‌ها پاک می‌شوند.
+- **فایل تا ۲۵۶ مگابایت** (`InlineDedupMaxBytes`): همان درخواست `complete` جواب `200` می‌دهد:
+  `{"status":"Completed","duplicate":true,"existingUploadId":"..."}`
+- **فایل بزرگ‌تر:** جواب `202` است و بعد `/status` مقدار `duplicateOf` را نشان می‌دهد.
+- `/status` برای آپلود کامل‌شده `signatures: {sha256, xxh128}` و `duplicateOf` را هم برمی‌گرداند.
+- آپلود تکراری از سهمیه‌ی فضا کم نمی‌کند.
+- اگر هش اعلام‌شده توسط کلاینت با هش سرور یکی نباشد، آپلود هرگز تکراری حساب نمی‌شود.
+- **هشدار:** dedup قدیمی زمان `initiate` (`DeduplicateByContent`) به هش کلاینت اعتماد می‌کند، و fingerprint نمونه‌ای‌اش ممکن است دو فایل متفاوت را یکی بداند. اگر کلاینت‌ها قابل‌اعتماد نیستند خاموشش کنید.
+
+### ۵. دیتابیس
+- دو ستون جدید `ContentXxh128` و `DuplicateOfId` اضافه شد. دیتابیس‌های SQLite قدیمی این ستون‌ها را موقع راه‌اندازی خودکار می‌گیرند.
+- migrationهای EF در عمل هیچ‌وقت اجرا نمی‌شدند (ثبت نشده بودند) و schema با `EnsureCreated` ساخته می‌شود. جزئیات در [MIGRATIONS.md](docs/MIGRATIONS.md) است.
+
+### ۶. تنظیمات جدید (`StorageOptions`)
+```json
+"DeduplicateOnComplete": true,
+"InlineDedupMaxBytes": 268435456,
+"Compression": {
+  "Enabled": true, "Background": true, "SweepIntervalSeconds": 10, "BatchSize": 16,
+  "SupersededGraceSeconds": 120, "MaxPauseSeconds": 30, "Codec": "auto", "Level": 1,
+  "LargeFileThresholdBytes": 268435456, "LargeFileLevel": 1,
+  "BlockSizeBytes": 1048576, "MaxDegreeOfParallelism": 1
+}
+```
+توضیح هر گزینه در [CONFIG.md](docs/CONFIG.md) و [STORAGE-COMPRESSION-DEDUP.md](docs/STORAGE-COMPRESSION-DEDUP.md) است.
+
+### ۷. نتایج اندازه‌گیری‌شده
+روی Xeon E5-2650 v2 و .NET 10، تک‌رشته‌ای، میانه‌ی ۵ اجرا:
+
+| داده | اندازه‌ی اصلی (بایت) | `.cmpz auto` (بایت) | `DeflateStream` با `SmallestSize` (بایت) |
+|---|---|---|---|
+| متن سورس | 1,031,291 | 324,437 | 321,970 |
+| فایل DLL | 7,788,368 | 3,450,669 | 3,425,116 |
+| داده‌ی تصادفی | 4,194,304 | 4,194,449 | 4,195,584 |
+
+- **نقطه‌ضعف سرعت است:** فشرده‌سازی در سطح ۶ حدود ۱۰ مگابایت بر ثانیه است، یعنی ۲ تا ۳ برابر کندتر از .NET. چون کار در پس‌زمینه انجام می‌شود، زمان `complete` را زیاد نمی‌کند.
+- **تست زنده:** یک فایل متنی ۲,۰۶۲,۵۸۲ بایتی ۶.۶ ثانیه بعد از `Completed` خودکار به `.cmpz` با حجم ۶۴۹,۶۶۹ بایت تبدیل شد و دانلودش درست بود.
+- **تست‌های WebApi:** ۴۱ تست پاس شد.
+
+### محدودیت‌ها
+- فشرده‌سازی و dedup جدید فقط برای storage نوع FileSystem هستند و S3/blob-node تغییری نکرده‌اند.
+- Dockerfile به‌روز شده، ولی در این محیط Docker نصب نبود و image ساخته و تست نشده.
 
 ---
 
@@ -137,7 +217,7 @@ If the client **does** send a checksum and it disagrees with the server digest �
 
 | Feature | Status | Notes |
 |---------|--------|--------|
-| Shared session metadata (EF + Sqlite/Postgres) | ✅ | Postgres required when MultiInstance on |
+| Shared session metadata (EF + SQLite) | ✅ | Same-host replicas on one local volume when MultiInstance on |
 | Optimistic concurrency (`Version`) | ✅ | |
 | Complete lease CAS | ✅ | One node merges |
 | Stable part key `{uploadId}/part/{index}` | ✅ | Shared volume friendly |
@@ -148,6 +228,7 @@ If the client **does** send a checksum and it disagrees with the server digest �
 | Unit + HTTP + two-node CI proofs | ✅ | [docs/PROOFS.md](docs/PROOFS.md) |
 | Owned blob nodes design | ✅ design | [docs/OWNED-BLOB-NODES.md](docs/OWNED-BLOB-NODES.md) |
 | EF migrations + bootstrap safety net | ✅ | [docs/MIGRATIONS.md](docs/MIGRATIONS.md) |
+| At-rest compression (.cmpz) + two-signature dedup on complete | ✅ | [docs/STORAGE-COMPRESSION-DEDUP.md](docs/STORAGE-COMPRESSION-DEDUP.md) |
 
 ### Platform & DX
 
@@ -182,7 +263,7 @@ flowchart TB
   end
 
   subgraph Data plane
-    PG[(Postgres<br/>session CAS)]
+    PG[(SQLite<br/>session CAS)]
     VOL[Shared volume<br/>parts + finals]
   end
 
@@ -204,7 +285,7 @@ flowchart TB
 sequenceDiagram
   participant C as Client
   participant API as Winning API node
-  participant DB as Postgres
+  participant DB as SQLite
   participant FS as Shared store
 
   C->>API: POST /complete (checksum optional)
@@ -226,7 +307,7 @@ sequenceDiagram
 
 | Port | Adapter(s) |
 |------|------------|
-| `IUploadRepository` | `EfUploadRepository` (Sqlite / Postgres) |
+| `IUploadRepository` | `EfUploadRepository` (SQLite) |
 | `IFileStorage` | `FileSystemStorage` (product), `S3FileStorage` (lab) |
 | `IFileHasher` | `HardwareSha256FileHasher` / `Sha256FileHasher` |
 | `IUploadEventPublisher` | Channel bus → logging / webhook / RabbitMQ |
@@ -363,7 +444,7 @@ Per-chunk integrity (when enabled by server):
 
 ---
 
-MongoDB ????? ?????? ??????? API ???. ???? ????? ?? ??????? ?????? ????????? Redis ? ?????? ???????? SQL? [??????? MongoDB ? Redis](docs/MONGODB-REDIS.md) ?? ???????.
+متادیتا فقط در SQLite ذخیره می‌شود. برای فعال‌سازی Redis به [راهنمای Redis](docs/REDIS.md) مراجعه کنید.
 
 ## Quick start
 
@@ -403,18 +484,8 @@ $env:UPLOADER_DOCKERHUB_PREFIX = "mirror2.chabokan.net/"
 docker compose -f docker-compose.multi.yml up --build --wait
 ```
 
-This prefix applies to NGINX, Redis, and the default MongoDB image. The API build pulls its
+This prefix applies to the NGINX, Redis, and Python (proof seeding) images. The API build pulls its
 .NET base images from Microsoft Container Registry.
-
-If MongoDB exits with code `62` after switching to 7.0, use the 8.0 image with the existing
-`mongodata` volume. In PowerShell, clear any session-level image override and start Compose again:
-
-```powershell
-Remove-Item Env:UPLOADER_MONGO_IMAGE -ErrorAction SilentlyContinue
-docker compose -f docker-compose.multi.yml up --build --wait
-```
-
-If `UPLOADER_MONGO_IMAGE` is set in `.env`, remove that override or update it to the 8.0 image.
 
 NGINX listens at `http://localhost:5073`. Compose starts two API replicas by default.
 
@@ -437,7 +508,7 @@ The end-to-end proof uses NGINX, stops each replica in turn, and verifies upload
 
 All replicas require the same temp and final storage. The shared filesystem must support cross-node
 exclusive file locks and atomic rename in the part directory. The Compose lab uses a single Docker
-host, NGINX, MongoDB, Redis and shared volume. Production availability across host failures requires
+host, NGINX, Redis and a shared volume holding both the SQLite file and the parts. Production availability across host failures requires
 redundant ingress, a replicated metadata database, and highly available shared storage.
 
 CI runs the proof in `.github/workflows/proofs.yml`.
@@ -450,7 +521,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
 |-------|--------|
 | xUnit CAS | One winner for complete / abort / expire |
 | `http-proofs.sh` | Happy path, idempotent PUT, double-complete |
-| Docker two-node | Shared volume, MongoDB, and failover through NGINX |
+| Docker two-node | Shared volume, shared SQLite, and failover through NGINX |
 | GitHub Actions | Gate on `dev` / `main` |
 
 ---
@@ -464,7 +535,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
   "MultiInstance": {
     "Enabled": false,
     "SharedPartStoreConfigured": false,
-    "RequirePostgres": true,
+    "SqliteSingleHostAcknowledged": false,
     "ForbidExternalObjectStoreAsProductPlane": true
   },
   "StorageOptions": {
@@ -490,7 +561,7 @@ CI runs the proof in `.github/workflows/proofs.yml`.
 |-----|---------------------|
 | `AlwaysComputeFullChecksum` | **Keep `true`** |
 | `SinglePassMergeAndHash` | `true` when complete is hash/IO bound |
-| `MultiInstance:Enabled` | Requires Postgres + shared part store |
+| `MultiInstance:Enabled` | Requires same-host replicas on one local SQLite volume + shared part store |
 
 WebApp: `"ApiBase": "http://localhost:5073"`.
 
@@ -507,6 +578,7 @@ WebApp: `"ApiBase": "http://localhost:5073"`.
 | [MIGRATIONS.md](docs/MIGRATIONS.md) | EF migrate |
 | [OWNED-BLOB-NODES.md](docs/OWNED-BLOB-NODES.md) | Future data plane |
 | [CONFIG.md](docs/CONFIG.md) | Settings |
+| [STORAGE-COMPRESSION-DEDUP.md](docs/STORAGE-COMPRESSION-DEDUP.md) | Compression at rest, duplicate uploads |
 | [BACKLOG.md](BACKLOG.md) | Checklist |
 
 ---

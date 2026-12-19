@@ -38,4 +38,7 @@ public interface IUploadService
     Task AbortAsync(Guid uploadId, CancellationToken ct = default);
 
     Task<UploadSession?> GetStatusAsync(Guid uploadId, CancellationToken ct = default);
+
+    /// <summary>Header-only read for HEAD and conditional GET; skips the full row and the session cache.</summary>
+    Task<UploadSessionHead?> GetHeadAsync(Guid uploadId, CancellationToken ct = default);
 }

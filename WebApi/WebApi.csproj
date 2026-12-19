@@ -7,10 +7,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
         <PackageReference Include="AWSSDK.S3" Version="3.7.411" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.12" />
-        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
         <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.12">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -27,6 +25,12 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- From-scratch codec library (no third-party dependencies); stores uploads as .cmpz. -->
+        <ProjectReference Include="..\Compressor\src\Compressor.Core\Compressor.Core.csproj" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <InternalsVisibleTo Include="WebApi.Tests" />
       <Folder Include="uploads\" />
       <Content Update="appsettings.Local.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
     </ItemGroup>

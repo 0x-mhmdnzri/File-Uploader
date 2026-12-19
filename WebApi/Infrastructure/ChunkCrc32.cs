@@ -38,6 +38,23 @@ public static class ChunkCrc32
         return Convert.ToHexString(crc.GetCurrentHash()).ToLowerInvariant();
     }
 
+    /// <summary>Case-insensitive compare of a hex string to raw digest bytes, without allocating.</summary>
+    public static bool HexEquals(ReadOnlySpan<char> expectedHex, ReadOnlySpan<byte> actual)
+    {
+        if (actual.Length > 64 || expectedHex.Length != actual.Length * 2)
+            return false;
+
+        Span<byte> expected = stackalloc byte[64];
+        return Convert.FromHexString(expectedHex, expected, out _, out var written) == OperationStatus.Done
+               && expected[..written].SequenceEqual(actual);
+    }
+
+    public static ReadOnlySpan<char> TrimPrefix(string? value, string prefix)
+    {
+        var s = value.AsSpan().Trim();
+        return s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? s[prefix.Length..] : s;
+    }
+
     public static bool EqualsHex(string? expected, string actual)
     {
         if (string.IsNullOrWhiteSpace(expected))

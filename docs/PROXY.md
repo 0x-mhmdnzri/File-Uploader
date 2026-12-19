@@ -35,7 +35,7 @@ Multi-node correctness does **not** depend on sticky sessions — see [CLIENT-CO
 
 1. **Health check** = `GET /health/ready` (not only TCP open).
 2. **No session affinity** required for correctness (NG2). Optional affinity is fine for cache hit rate only.
-3. All upstreams share **Postgres** + the **same TempPath/FinalPath** mount.
+3. All upstreams run on one host and share the **SQLite file** + the **same TempPath/FinalPath** on a local volume.
 4. Drain: stop readiness (or SIGTERM) before killing in-flight merges when possible.
 
 ### nginx upstream (no sticky)

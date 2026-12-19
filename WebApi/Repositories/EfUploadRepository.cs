@@ -26,6 +26,15 @@ public class EfUploadRepository : IUploadRepository
         return _db.UploadSessions.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
     }
 
+    public Task<UploadSessionHead?> GetHeadAsync(Guid id, CancellationToken ct = default)
+    {
+        return _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Id == id)
+            .Select(x => new UploadSessionHead(
+                x.Status, x.Version, x.TotalSize, x.FinalFileName, x.Checksum, x.CompletedAt, x.ExpiresAt))
+            .FirstOrDefaultAsync(ct);
+    }
+
     public async Task UpdateAsync(UploadSession session, CancellationToken ct = default)
     {
         var tracked = await _db.UploadSessions.AsTracking().FirstOrDefaultAsync(x => x.Id == session.Id, ct)
@@ -44,6 +53,8 @@ public class EfUploadRepository : IUploadRepository
         tracked.ExpiresAt = session.ExpiresAt;
         tracked.Checksum = session.Checksum;
         tracked.ContentFingerprint = session.ContentFingerprint;
+        tracked.ContentXxh128 = session.ContentXxh128;
+        tracked.DuplicateOfId = session.DuplicateOfId;
         tracked.ContentType = session.ContentType;
         tracked.ClientIp = session.ClientIp;
         tracked.ReceivedChunksCsv = session.ReceivedChunksCsv;
@@ -118,6 +129,47 @@ public class EfUploadRepository : IUploadRepository
             .FirstOrDefaultAsync(ct);
     }
 
+    public Task<UploadSession?> FindCompletedBySignaturesAsync(
+        string sha256Hex,
+        string xxh128Hex,
+        long totalSize,
+        CancellationToken ct = default)
+    {
+        return _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Status == UploadStatus.Completed
+                        && x.TotalSize == totalSize
+                        && x.Checksum == sha256Hex
+                        && x.ContentXxh128 == xxh128Hex
+                        && x.FinalFileName != null)
+            .OrderBy(x => x.DuplicateOfId == null ? 0 : 1)
+            .ThenBy(x => x.CompletedAt)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<UploadSession>> GetUncompressedCompletedAsync(int limit, CancellationToken ct = default)
+    {
+        return await _db.UploadSessions.AsNoTracking()
+            .Where(x => x.Status == UploadStatus.Completed
+                        && x.FinalFileName != null
+                        && !x.FinalFileName.EndsWith(".cmpz"))
+            .OrderBy(x => x.CompletedAt)
+            .Take(limit)
+            .ToListAsync(ct);
+    }
+
+    public Task<int> ReplaceFinalFileNameAsync(string oldName, string newName, CancellationToken ct = default)
+    {
+        return _db.UploadSessions
+            .Where(x => x.FinalFileName == oldName)
+            .ExecuteUpdateAsync(s => s
+                    .SetProperty(x => x.FinalFileName, newName)
+                    .SetProperty(x => x.Version, x => x.Version + 1),
+                ct);
+    }
+
+    public Task<bool> IsFinalFileReferencedAsync(string finalFileName, CancellationToken ct = default) =>
+        _db.UploadSessions.AnyAsync(x => x.FinalFileName == finalFileName, ct);
+
     public Task<int> CountActivePendingByIpAsync(string clientIp, CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
@@ -131,14 +183,14 @@ public class EfUploadRepository : IUploadRepository
     public async Task<long> SumCompletedBytesAsync(CancellationToken ct = default)
     {
         return await _db.UploadSessions
-            .Where(x => x.Status == UploadStatus.Completed)
+            .Where(x => x.Status == UploadStatus.Completed && x.DuplicateOfId == null)
             .SumAsync(x => (long?)x.TotalSize, ct) ?? 0L;
     }
 
     public async Task<long> SumCompletedBytesByIpAsync(string clientIp, CancellationToken ct = default)
     {
         return await _db.UploadSessions
-            .Where(x => x.Status == UploadStatus.Completed && x.ClientIp == clientIp)
+            .Where(x => x.Status == UploadStatus.Completed && x.ClientIp == clientIp && x.DuplicateOfId == null)
             .SumAsync(x => (long?)x.TotalSize, ct) ?? 0L;
     }
 
@@ -179,6 +231,8 @@ public class EfUploadRepository : IUploadRepository
         string finalFileName,
         string? checksum,
         string? contentFingerprint = null,
+        string? contentXxh128 = null,
+        Guid? duplicateOfId = null,
         CancellationToken ct = default)
     {
         var now = DateTime.UtcNow;
@@ -189,6 +243,8 @@ public class EfUploadRepository : IUploadRepository
                     .SetProperty(x => x.FinalFileName, finalFileName)
                     .SetProperty(x => x.Checksum, checksum)
                     .SetProperty(x => x.ContentFingerprint, contentFingerprint)
+                    .SetProperty(x => x.ContentXxh128, contentXxh128)
+                    .SetProperty(x => x.DuplicateOfId, duplicateOfId)
                     .SetProperty(x => x.CompletedAt, now)
                     .SetProperty(x => x.Version, x => x.Version + 1),
                 ct);

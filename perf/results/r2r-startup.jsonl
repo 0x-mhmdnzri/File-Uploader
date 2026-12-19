@@ -1,0 +1,12 @@
+{"variant":"C","run":0,"startupMs":4578,"cpuMs":4344,"workingSetMiB":93.6}
+{"variant":"R2R","run":0,"startupMs":3013,"cpuMs":2484,"workingSetMiB":89.1}
+{"variant":"C","run":1,"startupMs":4998,"cpuMs":4172,"workingSetMiB":93.7}
+{"variant":"R2R","run":1,"startupMs":2300,"cpuMs":2109,"workingSetMiB":88.9}
+{"variant":"C","run":2,"startupMs":4351,"cpuMs":3812,"workingSetMiB":93.6}
+{"variant":"R2R","run":2,"startupMs":2934,"cpuMs":2469,"workingSetMiB":89}
+{"variant":"C","run":3,"startupMs":4457,"cpuMs":3953,"workingSetMiB":93.8}
+{"variant":"R2R","run":3,"startupMs":2840,"cpuMs":2266,"workingSetMiB":89.2}
+{"variant":"C","run":4,"startupMs":4861,"cpuMs":4531,"workingSetMiB":93.7}
+{"variant":"R2R","run":4,"startupMs":2816,"cpuMs":2281,"workingSetMiB":89.2}
+{"variant":"C","run":5,"startupMs":4383,"cpuMs":3875,"workingSetMiB":93.7}
+{"variant":"R2R","run":5,"startupMs":2828,"cpuMs":2281,"workingSetMiB":89.2}

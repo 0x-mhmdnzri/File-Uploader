@@ -1,8 +1,15 @@
 # EF Core migrations
 
-??? ??? ???? schema ???? SQL ???. ???? ?????? ?? MongoDB ?? [MONGODB-REDIS.md](MONGODB-REDIS.md) ???? ???.
+این راهنما schema دیتابیس SQLite را پوشش می‌دهد.
 
-Boot now runs **`Database.MigrateAsync()`** instead of `EnsureCreated`.
+> **Current state (checked 2026-12):** the migration classes in `Data/Migrations` have no
+> `[DbContext(typeof(AppDbContext))]` attribute (and `AddContentFingerprint` has no `[Migration]` attribute), so EF
+> discovers no migrations and boot takes the `EnsureCreated` path. Columns added after the first release
+> (`ContentFingerprint`, `ContentXxh128`, `DuplicateOfId`) are added to existing SQLite files by
+> `DatabaseBootstrap.AddMissingColumnsAsync` at startup. Registering the migrations later needs the baseline step
+> below for every existing database.
+
+Boot runs **`Database.MigrateAsync()`** when migrations are discovered, otherwise `EnsureCreated`.
 
 ## Layout
 
@@ -17,7 +24,7 @@ WebApi/Data/
 
 ## Apply
 
-Automatic on API startup for the configured provider (`Database:Provider` = `Sqlite` | `Postgres`).
+Automatic on API startup (SQLite is the only provider).
 
 Manual:
 
@@ -44,8 +51,8 @@ dotnet ef database update 0 --project WebApi   # if empty
 # or insert into __EFMigrationsHistory after creating the table manually
 ```
 
-Postgres multi-node: point both API nodes at the same connection string; only one needs to win the migrate race (EF history table handles it).
+Same-host multi-instance: every replica opens the same SQLite file; EF Core's migration lock lets only one apply pending migrations.
 
 ## Dual provider note
 
-Initial migration is written with CLR types (no hardcoded `TEXT`/`INTEGER`) so Sqlite and Npgsql can both apply it. If you add provider-specific SQL, split migrations or use `migrationBuilder.ActiveProvider`.
+Initial migration is written with CLR types (no hardcoded `TEXT`/`INTEGER`) .

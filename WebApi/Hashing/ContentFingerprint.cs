@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
@@ -12,24 +13,16 @@ public static class ContentFingerprint
 {
     public const int DefaultSampleBytes = 1 * 1024 * 1024; // 1 MiB
 
+    private const int ReadBufferBytes = 128 * 1024;
+
     public static string ComputeFromSamples(long totalSize, ReadOnlySpan<byte> head, ReadOnlySpan<byte> tail)
     {
-        Span<byte> sizeLe = stackalloc byte[8];
-        BinaryPrimitives.WriteInt64LittleEndian(sizeLe, totalSize);
-
-        var len = 8 + head.Length + tail.Length;
-        var buffer = len <= 256 * 1024
-            ? stackalloc byte[len]
-            : new byte[len];
-
-        sizeLe.CopyTo(buffer);
-        head.CopyTo(buffer[8..]);
-        if (tail.Length > 0)
-            tail.CopyTo(buffer[(8 + head.Length)..]);
-
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(buffer[..len], hash);
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        // Incremental hashing equals hashing the concatenation, without copying samples into one buffer.
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendSize(sha, totalSize);
+        sha.AppendData(head);
+        sha.AppendData(tail);
+        return Finish(sha);
     }
 
     public static async Task<string> ComputeFromFileAsync(
@@ -40,8 +33,20 @@ public static class ContentFingerprint
     {
         await using var fs = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.Read,
-            bufferSize: 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            bufferSize: 0, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        return await ComputeFromStreamAsync(fs, expectedSize, sampleBytes, ct);
+    }
 
+    /// <summary>
+    /// Same as <see cref="ComputeFromFileAsync"/> over any seekable stream of the original bytes,
+    /// e.g. a decompressing view of a stored <c>.cmpz</c> file.
+    /// </summary>
+    public static async Task<string> ComputeFromStreamAsync(
+        Stream fs,
+        long expectedSize,
+        int sampleBytes = DefaultSampleBytes,
+        CancellationToken ct = default)
+    {
         if (fs.Length != expectedSize && expectedSize > 0)
             expectedSize = fs.Length;
 
@@ -49,21 +54,55 @@ public static class ContentFingerprint
         if (expectedSize <= 0)
             return ComputeFromSamples(0, ReadOnlySpan<byte>.Empty, ReadOnlySpan<byte>.Empty);
 
-        if (expectedSize <= n * 2L)
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendSize(sha, expectedSize);
+
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadBufferBytes);
+        try
         {
-            var all = new byte[expectedSize];
-            await fs.ReadExactlyAsync(all, ct);
-            return ComputeFromSamples(expectedSize, all, ReadOnlySpan<byte>.Empty);
+            if (expectedSize <= n * 2L)
+            {
+                await AppendExactlyAsync(sha, fs, expectedSize, buffer, ct);
+            }
+            else
+            {
+                await AppendExactlyAsync(sha, fs, n, buffer, ct);
+                fs.Seek(expectedSize - n, SeekOrigin.Begin);
+                await AppendExactlyAsync(sha, fs, n, buffer, ct);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
-        var head = new byte[n];
-        await fs.ReadExactlyAsync(head, ct);
+        return Finish(sha);
+    }
 
-        fs.Seek(expectedSize - n, SeekOrigin.Begin);
-        var tail = new byte[n];
-        await fs.ReadExactlyAsync(tail, ct);
+    private static void AppendSize(IncrementalHash sha, long size)
+    {
+        Span<byte> sizeLe = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(sizeLe, size);
+        sha.AppendData(sizeLe);
+    }
 
-        return ComputeFromSamples(expectedSize, head, tail);
+    private static string Finish(IncrementalHash sha)
+    {
+        Span<byte> hash = stackalloc byte[32];
+        sha.GetHashAndReset(hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static async Task AppendExactlyAsync(
+        IncrementalHash sha, Stream source, long count, byte[] buffer, CancellationToken ct)
+    {
+        while (count > 0)
+        {
+            var want = (int)Math.Min(buffer.Length, count);
+            await source.ReadExactlyAsync(buffer.AsMemory(0, want), ct);
+            sha.AppendData(buffer, 0, want);
+            count -= want;
+        }
     }
 
     public static string? Normalize(string? fingerprint)

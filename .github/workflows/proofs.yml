@@ -17,12 +17,22 @@ jobs:
       - name: CAS coordination tests
         run: dotnet test tests/WebApi.Tests/WebApi.Tests.csproj -c Release --verbosity normal
 
+  compressor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Compressor build, format check and tests
+        run: ./Compressor/build.sh
+
   multi-node-http:
     runs-on: ubuntu-latest
     needs: unit-cas
     steps:
       - uses: actions/checkout@v4
-      - name: Start NGINX, two API replicas, MongoDB, and Redis
+      - name: Start NGINX, two API replicas sharing SQLite, and Redis
         run: docker compose -f docker-compose.multi.yml up --build --wait --wait-timeout 120
       - name: Integration and NGINX end-to-end proofs
         run: python3 tools/proofs/multi-node.py

@@ -1,0 +1,38 @@
+# Single-instance API with the smallest footprint: SQLite metadata, local filesystem parts,
+# workstation GC, stdout-only logs, read-only root filesystem.
+# Usage:
+#   docker compose up --build -d
+#   docker stats file-uploader-api-1
+# Multi-instance lab (shared SQLite volume + Redis + nginx) stays in docker-compose.multi.yml.
+
+name: file-uploader
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: slim
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m   # .NET diagnostics IPC socket; keeps dotnet-counters/dotnet-dump usable
+    environment:
+      # One disk-IO slot holds one pooled 1 MiB buffer; 4 slots suit 1 CPU.
+      StorageOptions__MaxConcurrentDiskIo: "4"
+      StorageOptions__MergeParallelism: "2"
+      Auth__Enabled: "false"
+    volumes:
+      - uploader_data:/data   # SQLite WAL needs a local volume, not NFS/SMB
+    ports:
+      - "127.0.0.1:8080:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M   # GC heap hard limit defaults to 75% of this (192 MiB)
+        reservations:
+          memory: 96M
+
+volumes:
+  uploader_data:

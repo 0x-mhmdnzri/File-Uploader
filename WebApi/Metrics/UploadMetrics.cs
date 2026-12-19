@@ -133,9 +133,10 @@ public sealed class UploadMetrics : IUploadMetrics
     private static (double p50, double p95) Percentiles(double[] ring, int count)
     {
         if (count <= 0) return (-1, -1);
-        var sorted = new double[count];
-        Array.Copy(ring, sorted, count);
-        Array.Sort(sorted);
+        Span<double> sorted = stackalloc double[SampleCapacity]; // 2 KiB, bounded by SampleCapacity
+        sorted = sorted[..count];
+        ring.AsSpan(0, count).CopyTo(sorted);
+        sorted.Sort();
         return (sorted[PercentileIndex(count, 0.50)], sorted[PercentileIndex(count, 0.95)]);
     }
 

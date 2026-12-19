@@ -4,8 +4,7 @@ using Microsoft.EntityFrameworkCore.Design;
 namespace WebApi.Data;
 
 /// <summary>
-/// Used by <c>dotnet ef migrations</c>. Defaults to Sqlite for local tooling.
-/// Runtime provider still comes from configuration (Sqlite | Postgres).
+/// Used by <c>dotnet ef migrations</c>. SQLite is the only provider.
 /// </summary>
 public sealed class AppDbContextFactory : IDesignTimeDbContextFactory<AppDbContext>
 {

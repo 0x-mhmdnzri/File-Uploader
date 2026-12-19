@@ -76,6 +76,7 @@ Key knobs already present in `StorageOptions`:
 
 - [x] **2.3 Stronger part-existence cache**  
   Improve `IReceivedChunkCache` hit-rate / TTL; consider a short-lived `ConcurrentDictionary` with sliding expiration.  
+  *Removed later:* the cache was written per chunk but never read (status and complete list parts in storage); it held ~76 KB per 1280-part upload.  
   *Effort: low · Risk: low*
 
 - [x] **2.4 Pre-create part directory on Initiate**  
@@ -115,11 +116,11 @@ Key knobs already present in `StorageOptions`:
   Intermediate step or complement to 4.1.  
   *Effort: high · Risk: high*
 
-- [x] **4.3 Postgres tuning for CAS hot path** — NoTracking default, EnableRetryOnFailure, (Id,Status) index, pool docs  
+- [x] **4.3 CAS hot path tuning** — NoTracking default, (Id,Status) index (Postgres-specific retry/pool settings removed with Postgres support)  
   Connection pool size, prepared statements, indexes on `(Status, Version)`, `ExecuteUpdateAsync` cost.  
   *Effort: low–medium · Risk: low*
 
-- [x] **4.4 Optional Redis for SessionCache / ReceivedChunkCache** — enabled when Redis:ConnectionString is set  
+- [x] **4.4 Optional Redis for SessionCache** (ReceivedChunkCache removed: written, never read) — enabled when Redis:ConnectionString is set  
   Only when multi-instance is enabled and in-memory cache becomes a problem.  
   *Effort: medium · Risk: medium*
 

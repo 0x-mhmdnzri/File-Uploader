@@ -70,10 +70,85 @@ public class StorageOptions
     /// </summary>
     public int ContentSampleBytes { get; set; } = 1 * 1024 * 1024;
 
+    /// <summary>
+    /// Server-side duplicate detection at complete time (FileSystem storage). The server hashes the
+    /// received parts with two independent functions, SHA-256 and XXH128. When a Completed upload has the
+    /// same size and both digests, and its final file still exists, the new upload is completed as a
+    /// pointer to it: nothing is written and the response carries the existing upload id.
+    /// Unlike <see cref="DeduplicateByContent"/>, this never trusts a client-supplied hash.
+    /// </summary>
+    public bool DeduplicateOnComplete { get; set; } = true;
+
+    /// <summary>
+    /// Uploads up to this size are hashed inside the complete request, so a duplicate gets
+    /// <c>200 Completed</c> with <c>existingUploadId</c> at once. Larger uploads return 202 and the
+    /// background job does the same check (poll status for <c>duplicateOf</c>). 0 disables the inline path.
+    /// </summary>
+    public long InlineDedupMaxBytes { get; set; } = 256L * 1024 * 1024;
+
+    /// <summary>How final files are compressed at rest (FileSystem storage only).</summary>
+    public StorageCompressionOptions Compression { get; set; } = new();
+
     public bool RequireChunkCrc32 { get; set; } = false;
     public bool RequireChunkSha256 { get; set; } = false;
 
     public int SessionCacheTtlSeconds { get; set; } = 30;
 
     public string Hasher { get; set; } = "Hardware";
+}
+
+/// <summary>
+/// At-rest compression with Compressor.Core's <c>.cmpz</c> container. Each block is independent, so
+/// Range requests decode only the blocks they touch.
+/// </summary>
+public class StorageCompressionOptions
+{
+    /// <summary>Compress stored uploads. When false, nothing is compressed (existing .cmpz files are still served).</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// true (default): <c>complete</c> stores the plain file and the in-process
+    /// <c>CompressionBackgroundService</c> compresses it afterwards (and any older uncompressed file), so
+    /// completion latency does not include compression. false: compress while merging, inside the complete job.
+    /// </summary>
+    public bool Background { get; set; } = true;
+
+    /// <summary>How often the background worker looks for uncompressed files.</summary>
+    public int SweepIntervalSeconds { get; set; } = 10;
+
+    /// <summary>Files compressed per worker pass (the rest wait for the next pass).</summary>
+    public int BatchSize { get; set; } = 16;
+
+    /// <summary>
+    /// The plain file is deleted this long after its .cmpz replaced it, so downloads that already
+    /// read the old name can still open it.
+    /// </summary>
+    public int SupersededGraceSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// Background compression waits while an upload is being completed, at most this long per file
+    /// (so steady completions delay compression but cannot stop it). 0 = never wait.
+    /// </summary>
+    public int MaxPauseSeconds { get; set; } = 30;
+
+    /// <summary>"auto" (skip JPEG/ZIP/video and random data, DEFLATE the rest) or a codec name.</summary>
+    public string Codec { get; set; } = "auto";
+
+    /// <summary>1 (fastest, default) .. 9 (smallest). Level 6 was measured about 4x slower for about 10% smaller output on text.</summary>
+    public int Level { get; set; } = 1;
+
+    /// <summary>
+    /// Uploads larger than this use <see cref="LargeFileLevel"/> instead of <see cref="Level"/>, so a
+    /// multi-GB upload does not hold a core for minutes. 0 disables the switch.
+    /// </summary>
+    public long LargeFileThresholdBytes { get; set; } = 256L * 1024 * 1024;
+
+    /// <summary>Level for uploads above <see cref="LargeFileThresholdBytes"/> (1 = fastest).</summary>
+    public int LargeFileLevel { get; set; } = 1;
+
+    /// <summary>Raw bytes per block: the unit of random access (4 KiB .. 64 MiB).</summary>
+    public int BlockSizeBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>Blocks compressed in parallel per upload. Memory ≈ 2 × this × BlockSizeBytes.</summary>
+    public int MaxDegreeOfParallelism { get; set; } = 1;
 }

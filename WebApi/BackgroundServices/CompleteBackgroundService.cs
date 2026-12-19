@@ -38,21 +38,30 @@ public sealed class CompleteBackgroundService : BackgroundService
         {
             try
             {
-                await using var scope = _scopeFactory.CreateAsyncScope();
-                var repo = scope.ServiceProvider.GetRequiredService<IUploadRepository>();
-                var ids = await repo.GetCompletingIdsAsync(ct);
-                foreach (var id in ids)
-                {
-                    await using var jobScope = _scopeFactory.CreateAsyncScope();
-                    var service = jobScope.ServiceProvider.GetRequiredService<IUploadService>();
-                    await service.ProcessCompleteJobAsync(new CompleteJob(id, null, DateTimeOffset.UtcNow), ct);
-                }
+                await RecoverOnceAsync(ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, "Could not recover incomplete uploads");
             }
         } while (await timer.WaitForNextTickAsync(ct));
+    }
+
+    /// <summary>
+    /// One pass over uploads in Completing: left by a crash or a transient error, or waiting behind a long merge.
+    /// The latter still have a queued job; using it keeps the signatures it carries instead of hashing again.
+    /// </summary>
+    internal async Task RecoverOnceAsync(CancellationToken ct)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IUploadRepository>();
+        foreach (var id in await repo.GetCompletingIdsAsync(ct))
+        {
+            await using var jobScope = _scopeFactory.CreateAsyncScope();
+            var service = jobScope.ServiceProvider.GetRequiredService<IUploadService>();
+            var job = _queue.FindQueued(id) ?? new CompleteJob(id, null, DateTimeOffset.UtcNow);
+            await service.ProcessCompleteJobAsync(job, ct);
+        }
     }
 
     private async Task ProcessQueueAsync(CancellationToken stoppingToken)

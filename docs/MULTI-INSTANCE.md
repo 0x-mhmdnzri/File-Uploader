@@ -1,6 +1,8 @@
 # Multi-instance (P4)
 
-lab ???? ?? MongoDB ? Redis ??????? ??????. ??????? PostgreSQL ?? provider ????? ? ???? CAS ?????????. [??????? MongoDB ? Redis](MONGODB-REDIS.md)
+lab دو نمونه‌ای از یک فایل SQLite مشترک و Redis استفاده می‌کند. SQLite تنها دیتابیس متادیتا است. [راهنمای Redis](REDIS.md)
+
+> SQLite file locks only work on a local filesystem. Multi-instance is supported only for replicas **on the same host** that open the same database file on a local volume (Docker named volume, local disk). Never put the database on NFS/SMB, and do not spread replicas across machines.
 
 ## P4.0 — Explicit non-goals (enforced at startup when MultiInstance is on)
 
@@ -18,14 +20,14 @@ This product is an **S3-inspired** file service. It does **not** treat external 
 "MultiInstance": {
   "Enabled": false,
   "SharedPartStoreConfigured": false,
-  "RequirePostgres": true,
+  "SqliteSingleHostAcknowledged": false,
   "ForbidExternalObjectStoreAsProductPlane": true
 }
 ```
 
 When `Enabled: true`, process **refuses to start** unless:
 
-1. `Database:Provider` is Postgres (shared metadata — D1), and  
+1. `SqliteSingleHostAcknowledged: true` (you affirm every replica runs on one host and opens the same SQLite file on a local volume — D1), and  
 2. `SharedPartStoreConfigured: true` (you affirm every node sees the same temp/final volume — D6), and  
 3. `StorageOptions:Provider` is not `S3` (unless you deliberately set `ForbidExternalObjectStoreAsProductPlane: false` for lab).
 
@@ -51,12 +53,11 @@ Boot always logs the three non-goals so operators cannot claim they were implici
 "Database": { "Provider": "Sqlite" }
 ```
 
-Multi-node metadata:
+Multi-instance metadata (same host only):
 
 ```json
-"Database": { "Provider": "Postgres" },
 "ConnectionStrings": {
-  "Default": "Host=db;Port=5432;Database=fileuploader;Username=app;Password=secret"
+  "Default": "Data Source=/data/uploads.db"
 }
 ```
 
@@ -141,7 +142,7 @@ flowchart LR
     A[Node A]
     B[Node B]
   end
-  DB[(Postgres CAS)]
+  DB[(SQLite CAS)]
   FS[Shared volume
   part keys]
   A --> DB
@@ -195,7 +196,7 @@ Details and nginx/Caddy/k8s samples: [PROXY.md](./PROXY.md).
 | Endpoint | Meaning |
 |----------|--------|
 | `GET /health/live` | Process alive (`self`) |
-| `GET /health/ready` | **Postgres** reachable + **TempPath/FinalPath** writable |
+| `GET /health/ready` | **SQLite** reachable + **TempPath/FinalPath** writable |
 | `GET /health` | Aggregate |
 
 Ready → **503** removes the node from the pool when the shared volume or DB is broken on that host.
@@ -215,9 +216,9 @@ Summary:
 
 ## Minimal multi-node checklist
 
-1. Postgres for sessions (D1–D4).
+1. One SQLite file shared by every replica on the same host (D1–D4).
 2. Shared volume mounted at the same `TempPath` / `FinalPath` on every API node (D6).
-3. `MultiInstance:Enabled=true` and `SharedPartStoreConfigured=true`.
+3. `MultiInstance:Enabled=true`, `SharedPartStoreConfigured=true` and `SqliteSingleHostAcknowledged=true`.
 4. `StorageOptions:Provider=FileSystem`.
 5. Load balancer health = **`/health/ready`**, no sticky required (P4.4 / NG2).
 6. Wipe old temp folders after the D5 layout change.
@@ -229,21 +230,13 @@ Summary:
 Lab SQLite DBs from before `Version` / `Completing` may need wipe; `EnsureCreated` does not migrate.
 
 
-## Postgres tuning for CAS hot path (perf 4.3)
+## CAS hot path (perf 4.3)
 
-CAS operations (`TryBeginCompleteAsync`, `TryFinishCompleteAsync`, abort/expire) are single-row `UPDATE … WHERE Id = @id AND Status = @status` via EF `ExecuteUpdateAsync`.
-
-Recommended connection string extras (Npgsql):
-
-```
-Host=...;Database=uploads;Username=...;Password=...;Maximum Pool Size=50;Minimum Pool Size=5;Timeout=15;Command Timeout=30;No Reset On Close=true
-```
+CAS operations (`TryBeginCompleteAsync`, `TryFinishCompleteAsync`, abort/expire) are single-row `UPDATE … WHERE Id = @id AND Status = @status` via EF `ExecuteUpdateAsync`. SQLite serializes writers; WAL mode (set at startup) keeps status reads running during a CAS write, and Microsoft.Data.Sqlite retries `SQLITE_BUSY` until the command timeout (30 s by default).
 
 | Setting | Why |
 |---------|-----|
-| `Maximum Pool Size` | Match concurrent complete + status load under the LB |
-| `Minimum Pool Size` | Avoid cold-connect latency on burst |
-| `EnableRetryOnFailure` | Enabled in code (5 retries, 2s max delay) for transient errors |
+| `PRAGMA journal_mode=WAL` | Set in `DatabaseBootstrap`; readers do not block the writer |
 | `QueryTrackingBehavior.NoTracking` | Default in code; update paths use explicit `AsTracking()` |
 
 Indexes used by CAS / status (see `AppDbContext`):
@@ -256,14 +249,13 @@ Indexes used by CAS / status (see `AppDbContext`):
 
 ## Optional Redis caches (perf 4.4)
 
-When `Redis:ConnectionString` is non-empty, `ISessionCache` and `IReceivedChunkCache` use Redis so all API nodes share hot-path hints. Disk remains the source of truth at complete.
+When `Redis:ConnectionString` is non-empty, `ISessionCache` uses Redis so all API nodes share hot-path hints. Disk remains the source of truth at complete.
 
 ```json
 "Redis": {
   "ConnectionString": "localhost:6379",
   "KeyPrefix": "fu:",
-  "SessionTtlSeconds": 60,
-  "ReceivedChunksTtlSeconds": 600
+  "SessionTtlSeconds": 60
 }
 ```
 

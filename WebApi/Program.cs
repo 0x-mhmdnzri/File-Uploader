@@ -1,7 +1,3 @@
-using MongoDB.Bson;
-using MongoDB.Bson.Serialization;
-using MongoDB.Bson.Serialization.Serializers;
-using MongoDB.Driver;
 using StackExchange.Redis;
 using WebApi.Options;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
@@ -30,34 +26,41 @@ Log.Logger = new LoggerConfiguration()
 
 try
 {
-    var importMongo = args.Contains("--import-mongo", StringComparer.Ordinal);
-    var appArgs = args.Where(x => x != "--import-mongo").ToArray();
-    var builder = WebApplication.CreateBuilder(appArgs);
+    var builder = WebApplication.CreateBuilder(args);
     if (builder.Environment.IsDevelopment())
     {
         builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
         builder.Configuration.AddEnvironmentVariables();
-        builder.Configuration.AddCommandLine(appArgs);
+        builder.Configuration.AddCommandLine(args);
     }
 
-    builder.Host.UseSerilog((context, services, configuration) => configuration
-        .ReadFrom.Configuration(context.Configuration)
-        .ReadFrom.Services(services)
-        .Enrich.FromLogContext()
-        .Enrich.WithProperty("Application", "FileUploader.WebApi")
-        // Async wrappers keep hot-path threads off disk IO (perf 5.3)
-        .WriteTo.Async(a => a.Console())
-        .WriteTo.Async(a => a.File(
-            path: "logs/uploader-.log",
-            rollingInterval: RollingInterval.Day,
-            retainedFileCountLimit: 14,
-            shared: true))
-        .WriteTo.Async(a => a.File(
-            path: "logs/audit-.log",
-            rollingInterval: RollingInterval.Day,
-            retainedFileCountLimit: 30,
-            shared: true,
-            restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Information)));
+    builder.Host.UseSerilog((context, services, configuration) =>
+    {
+        configuration
+            .ReadFrom.Configuration(context.Configuration)
+            .ReadFrom.Services(services)
+            .Enrich.FromLogContext()
+            .Enrich.WithProperty("Application", "FileUploader.WebApi")
+            // Async wrappers keep hot-path threads off disk IO (perf 5.3)
+            .WriteTo.Async(a => a.Console());
+
+        // Containers log to stdout only (Logging:FileSinks=false): no extra disk IO or buffers.
+        if (context.Configuration.GetValue("Logging:FileSinks", true))
+        {
+            configuration
+                .WriteTo.Async(a => a.File(
+                    path: "logs/uploader-.log",
+                    rollingInterval: RollingInterval.Day,
+                    retainedFileCountLimit: 14,
+                    shared: true))
+                .WriteTo.Async(a => a.File(
+                    path: "logs/audit-.log",
+                    rollingInterval: RollingInterval.Day,
+                    retainedFileCountLimit: 30,
+                    shared: true,
+                    restrictedToMinimumLevel: Serilog.Events.LogEventLevel.Information));
+        }
+    });
 
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
@@ -83,77 +86,25 @@ try
     var connectionString = builder.Configuration.GetConnectionString("Default")
                            ?? "Data Source=uploads.db";
 
-    var dbProvider = builder.Configuration["Database:Provider"] ?? "MongoDb";
-    var useMongo = string.Equals(dbProvider, "MongoDb", StringComparison.OrdinalIgnoreCase);
-    if (importMongo && !useMongo)
-        throw new InvalidOperationException("--import-mongo requires Database:Provider=MongoDb.");
+    // SQLite is the only metadata store.
+    const string dbProvider = "Sqlite";
+    var configuredProvider = builder.Configuration["Database:Provider"];
+    if (configuredProvider is { Length: > 0 } &&
+        !string.Equals(configuredProvider, dbProvider, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException(
+            $"Database:Provider={configuredProvider} is no longer supported. SQLite is the only metadata store.");
 
-    if (useMongo)
+    builder.Services.AddScoped<IUploadRepository, EfUploadRepository>();
+    connectionString = ResolveSqliteConnectionString(connectionString, builder.Environment.ContentRootPath);
+    var migrationsAssembly = typeof(AppDbContext).Assembly.FullName;
+    // Pooled: a status lookup with a new context allocated about 4x as much (83 vs 20 KB).
+    // AppDbContext must therefore hold no per-request state.
+    builder.Services.AddDbContextPool<AppDbContext>(options =>
     {
-        var mongoConnection = builder.Configuration["MongoDb:ConnectionString"]
-            ?? throw new InvalidOperationException("Set MongoDb:ConnectionString.");
-        var mongoName = builder.Configuration["MongoDb:Database"] ?? "file_uploader";
-        BsonClassMap.RegisterClassMap<UploadSession>(map =>
-        {
-            map.AutoMap();
-            map.IdMemberMap.SetSerializer(new GuidSerializer(GuidRepresentation.Standard));
-        });
-        builder.Services.AddSingleton<IMongoClient>(_ => new MongoClient(mongoConnection));
-        builder.Services.AddSingleton(sp => sp.GetRequiredService<IMongoClient>().GetDatabase(mongoName));
-        builder.Services.AddSingleton<MongoUploadRepository>();
-        builder.Services.AddSingleton<IUploadRepository>(sp => sp.GetRequiredService<MongoUploadRepository>());
-    }
-    else
-    {
-        builder.Services.AddScoped<IUploadRepository, EfUploadRepository>();
-    }
-
-    if (!useMongo || importMongo)
-    {
-        var sqlProvider = importMongo ? builder.Configuration["MongoDb:ImportSourceProvider"] ?? "Sqlite" : dbProvider;
-        if (sqlProvider.ToLowerInvariant() is not ("sqlite" or "postgres" or "postgresql"))
-            throw new InvalidOperationException("Unsupported SQL provider.");
-        var migrationsAssembly = typeof(AppDbContext).Assembly.FullName;
-
-        if (!string.Equals(sqlProvider, "Postgres", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(sqlProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
-        {
-            connectionString = ResolveSqliteConnectionString(connectionString, builder.Environment.ContentRootPath);
-            if (importMongo)
-            {
-                connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connectionString)
-                {
-                    Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
-                }.ToString();
-            }
-        }
-
-        builder.Services.AddDbContext<AppDbContext>(options =>
-        {
-            // Reads dominate (status, CAS pre-checks); tracking only needed on explicit Update paths.
-            options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
-
-            if (string.Equals(sqlProvider, "Postgres", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(sqlProvider, "PostgreSQL", StringComparison.OrdinalIgnoreCase))
-            {
-                options.UseNpgsql(connectionString, npgsql =>
-                {
-                    npgsql.MigrationsAssembly(migrationsAssembly);
-                    // Transient failure resilience for multi-instance CAS (perf 4.3)
-                    npgsql.EnableRetryOnFailure(
-                        maxRetryCount: 5,
-                        maxRetryDelay: TimeSpan.FromSeconds(2),
-                        errorCodesToAdd: null);
-                    npgsql.CommandTimeout(30);
-                });
-            }
-            else
-            {
-                options.UseSqlite(connectionString, sqlite => sqlite.MigrationsAssembly(migrationsAssembly));
-            }
-        });
-
-    }
+        // Reads dominate (status, CAS pre-checks); tracking only needed on explicit Update paths.
+        options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        options.UseSqlite(connectionString, sqlite => sqlite.MigrationsAssembly(migrationsAssembly));
+    });
 
     var hasherMode = builder.Configuration.GetSection(StorageOptions.SectionName)["Hasher"] ?? "Hardware";
     if (string.Equals(hasherMode, "Cpu", StringComparison.OrdinalIgnoreCase))
@@ -219,11 +170,9 @@ try
             return ConnectionMultiplexer.Connect(options);
         });
         builder.Services.AddSingleton<ISessionCache, RedisSessionCache>();
-        builder.Services.AddSingleton<IReceivedChunkCache, RedisReceivedChunkCache>();
     }
     else
     {
-        builder.Services.AddSingleton<IReceivedChunkCache, ReceivedChunkCache>();
         builder.Services.AddSingleton<ISessionCache>(sp =>
         {
             var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebApi.Storages.StorageOptions>>().Value;
@@ -265,18 +214,19 @@ try
     // Async complete pipeline (perf 1.4)
     builder.Services.AddSingleton<ICompleteJobQueue, ChannelCompleteJobQueue>();
     builder.Services.AddHostedService<CompleteBackgroundService>();
+    // Compresses stored uploads into .cmpz after completion (and older plain files), in-process.
+    builder.Services.AddHostedService<CompressionBackgroundService>();
 
     var healthChecks = builder.Services.AddHealthChecks()
         .AddCheck("self", () => HealthCheckResult.Healthy("process up"), tags: ["live"])
         .AddCheck<StorageHealthCheck>("storage", tags: ["ready"]);
 
-    if (useMongo)
-        healthChecks.AddCheck<MongoHealthCheck>("database", tags: ["ready"]);
-    else
-        healthChecks.AddDbContextCheck<AppDbContext>("database", tags: ["ready"]);
+    healthChecks.AddDbContextCheck<AppDbContext>("database", tags: ["ready"]);
 
     // Dev: any localhost / 127.0.0.1 origin (Rider may use random ports).
     // Prod: tighten WithOrigins to real frontends only.
+    // Validators and status headers must be readable by the browser client on another origin.
+    string[] exposedHeaders = ["ETag", "X-Upload-Status", "X-Upload-Received-Count", "Accept-Ranges", "Content-Range", "Location"];
     builder.Services.AddCors(options =>
     {
         options.AddPolicy("AllowFrontend", policy =>
@@ -299,6 +249,9 @@ try
                     })
                     .AllowAnyHeader()
                     .AllowAnyMethod()
+                    .WithExposedHeaders(exposedHeaders)
+                    // Cache preflights so repeated status polls do not pay an extra OPTIONS round trip.
+                    .SetPreflightMaxAge(TimeSpan.FromHours(1))
                     .AllowCredentials();
             }
             else
@@ -309,23 +262,15 @@ try
                         "https://localhost:7097")
                     .AllowAnyHeader()
                     .AllowAnyMethod()
+                    .WithExposedHeaders(exposedHeaders)
+                    // Cache preflights so repeated status polls do not pay an extra OPTIONS round trip.
+                    .SetPreflightMaxAge(TimeSpan.FromHours(1))
                     .AllowCredentials();
             }
         });
     });
 
     var app = builder.Build();
-
-    if (importMongo)
-    {
-        using var importScope = app.Services.CreateScope();
-        var source = importScope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var target = app.Services.GetRequiredService<MongoUploadRepository>();
-        await target.EnsureIndexesAsync(CancellationToken.None);
-        var count = await target.ImportAsync(source.UploadSessions.AsNoTracking().AsAsyncEnumerable(), CancellationToken.None);
-        Log.Information("MongoDB metadata import verified {SessionCount} sessions", count);
-        return;
-    }
 
     {
         var mi = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<MultiInstanceOptions>>().Value;
@@ -343,11 +288,27 @@ try
                 "StorageOptions.AlwaysComputeFullChecksum=false — server will skip full-file SHA-256 " +
                 "unless the client sends a checksum. Lab/benchmark only; do NOT use in production.");
         }
+
+        // Fail at startup rather than on every merge when the compression settings are invalid.
+        if (storage.Compression.Enabled)
+        {
+            var c = storage.Compression;
+            foreach (var level in new[] { c.Level, c.LargeFileLevel })
+                (Compressor.Abstractions.CompressionOptions.Default with
+                {
+                    Level = level,
+                    BlockSize = c.BlockSizeBytes,
+                    MaxDegreeOfParallelism = Math.Max(1, c.MaxDegreeOfParallelism),
+                }).Validate();
+            if (!string.Equals(c.Codec, "auto", StringComparison.OrdinalIgnoreCase) &&
+                !Compressor.Codecs.CodecRegistry.TryGet(c.Codec, out _))
+                throw new InvalidOperationException($"StorageOptions.Compression.Codec '{c.Codec}' is not a known codec.");
+            guardLogger.LogInformation(
+                "At-rest compression ({Where}): codec={Codec} level={Level} (>{Threshold} bytes: level {LargeLevel}) block={Block}",
+                c.Background ? "background worker" : "during merge", c.Codec, c.Level, c.LargeFileThresholdBytes, c.LargeFileLevel, c.BlockSizeBytes);
+        }
     }
 
-    if (useMongo)
-        await app.Services.GetRequiredService<MongoUploadRepository>().EnsureIndexesAsync(CancellationToken.None);
-    else
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

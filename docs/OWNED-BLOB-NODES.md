@@ -11,7 +11,7 @@ flowchart TB
   Client --> LB
   LB --> API1[API node]
   LB --> API2[API node]
-  API1 --> PG[(Postgres metadata + CAS)]
+  API1 --> PG[(SQLite metadata + CAS)]
   API2 --> PG
   API1 --> BN1[Blob node A]
   API1 --> BN2[Blob node B]
@@ -26,7 +26,7 @@ flowchart TB
 | Component | Owns |
 |-----------|------|
 | **API** | Client protocol, quotas, auth, session CAS, choose blob placement, orchestrate merge |
-| **Postgres** | `UploadSession` + optional `PartLocation` rows |
+| **SQLite** | `UploadSession` + optional `PartLocation` rows |
 | **Blob node** | Durable part objects + final objects on **local** disk; HTTP/gRPC put/get/delete/list |
 
 External S3 remains **NG3** (experimental adapter only), not the product plane.
@@ -68,7 +68,7 @@ Auth: mTLS or service token between API and blob nodes (never exposed to public 
 
 **Fallback:** API streams parts from blob node(s) and writes final (same as today’s S3 adapter pattern).
 
-CAS for complete stays on **Postgres** (P4.1/P4.3) — blob nodes do not vote on session state.
+CAS for complete stays on **SQLite** (P4.1/P4.3) — blob nodes do not vote on session state.
 
 ## Failure modes
 
@@ -76,7 +76,7 @@ CAS for complete stays on **Postgres** (P4.1/P4.3) — blob nodes do not vote on
 |---------|----------|
 | Blob node down mid-upload | Client retries PUT; API redirects to replica or marks part missing |
 | Blob node down at complete | Fail complete or re-place missing parts; CAS → Failed if unrecoverable |
-| Split brain placement map | Topology config in Postgres/etcd; API refuses write if node not in quorum |
+| Split brain placement map | Topology config in SQLite/etcd; API refuses write if node not in quorum |
 | Disk full on blob node | Ready=false; API stops placing new uploads there |
 
 ## Migration path from shared FS
@@ -88,14 +88,14 @@ CAS for complete stays on **Postgres** (P4.1/P4.3) — blob nodes do not vote on
 
 ## Non-goals (still)
 
-- Replacing Postgres CAS with blob-node locks
+- Replacing SQLite CAS with blob-node locks
 - Sticky LB as correctness
 - Making public clients talk to blob nodes directly in v1
 
 ## Implementation order (when scheduled)
 
 1. Blob node minimal binary (put/get/head/delete/list + ready)
-2. `BlobNodeOptions` + registry in config/Postgres
+2. `BlobNodeOptions` + registry in config/SQLite
 3. `BlobNodeFileStorage`
 4. Compose endpoint + API complete path
 5. Chaos proofs (node kill during PUT/complete)
