@@ -32,7 +32,7 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
     "BatchSize": 16,
     "SupersededGraceSeconds": 120,
     "Codec": "auto",
-    "Level": 6,
+    "Level": 1,
     "LargeFileThresholdBytes": 268435456,
     "LargeFileLevel": 1,
     "BlockSizeBytes": 1048576,

@@ -88,7 +88,7 @@
 "InlineDedupMaxBytes": 268435456,
 "Compression": {
   "Enabled": true, "Background": true, "SweepIntervalSeconds": 10, "BatchSize": 16,
-  "SupersededGraceSeconds": 120, "Codec": "auto", "Level": 6,
+  "SupersededGraceSeconds": 120, "Codec": "auto", "Level": 1,
   "LargeFileThresholdBytes": 268435456, "LargeFileLevel": 1,
   "BlockSizeBytes": 1048576, "MaxDegreeOfParallelism": 1
 }

@@ -39,8 +39,8 @@ the client sees `Completed` before compression starts. The worker also compresse
 - **Crash-safe.** Every step can be repeated: a leftover `.pending` is deleted after 6 hours, a finished `.cmpz` whose
   rows were not yet repointed is verified and reused, and a plain file with a `.cmpz` sibling is deleted once unreferenced.
 - **Multi-instance.** A per-file lock on the shared volume lets only one node compress a given file.
-- **Cost.** One file at a time, single-threaded by default (`MaxDegreeOfParallelism = 1`), about 6–10 MB/s at level 6
-  and 21–27 MB/s at level 1 (files above `LargeFileThresholdBytes`) on the measured machine. Until a file is compressed
+- **Cost.** One file at a time, single-threaded by default (`MaxDegreeOfParallelism = 1`), about 21–27 MB/s at
+  level 1 (the default) and 6–10 MB/s at level 6 on the measured machine. Until a file is compressed
   it is served plain, so nothing waits for the worker.
 
 **Duplicate** = a Completed upload with the same `TotalSize`, the same server-computed SHA-256 **and** the same
@@ -76,8 +76,8 @@ download ≈ two blocks. Neither depends on file size.
 Measured on one machine (Xeon E5-2650 v2, .NET 10, single thread; full table in
 `Compressor/docs/RESULTS.md`), `.cmpz auto` level 6 stored 1,031,291 bytes of source text in 324,437 bytes and a
 7,788,368-byte .NET DLL in 3,450,669 bytes; 4 MiB of random bytes grew by 145 bytes. Compression speed at level 6
-was about 6–10 MB/s, which is why uploads above `LargeFileThresholdBytes` use level 1 (about 21–27 MB/s on the
-same files, ratio 2.88 instead of 3.18 on the text).
+was about 6–10 MB/s, which is why level 1 is the default (about 21–27 MB/s on the same files, ratio 2.88
+instead of 3.18 on the text). Raise `Compression.Level` to trade CPU for disk space.
 
 ## Schema
 
