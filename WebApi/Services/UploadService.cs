@@ -245,6 +245,7 @@ public class UploadService : IUploadService
         {
             // The lock keeps the recovery loop from merging this upload while we hash it.
             using var lease = fileSystem.TryAcquireWriteLock(uploadId);
+            using var busy = fileSystem.BeginCompletion();
             if (lease is not null)
             {
                 try
@@ -290,6 +291,7 @@ public class UploadService : IUploadService
         using var lease = (_storage as FileSystemStorage)?.TryAcquireWriteLock(uploadId);
         if (_storage is FileSystemStorage && lease is null)
             return;
+        using var busy = (_storage as FileSystemStorage)?.BeginCompletion();
 
         var checksum = job.ClientChecksum;
         var sw = Stopwatch.StartNew();

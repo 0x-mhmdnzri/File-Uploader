@@ -39,6 +39,8 @@ the client sees `Completed` before compression starts. The worker also compresse
 - **Crash-safe.** Every step can be repeated: a leftover `.pending` is deleted after 6 hours, a finished `.cmpz` whose
   rows were not yet repointed is verified and reused, and a plain file with a `.cmpz` sibling is deleted once unreferenced.
 - **Multi-instance.** A per-file lock on the shared volume lets only one node compress a given file.
+- **Yields to completions.** It runs on its own thread and waits while this instance is completing an upload, at most
+  `MaxPauseSeconds` (30 s) per file. It gives up its disk slot while waiting.
 - **Cost.** One file at a time, single-threaded by default (`MaxDegreeOfParallelism = 1`), about 21–27 MB/s at
   level 1 (the default) and 6–10 MB/s at level 6 on the measured machine. Until a file is compressed
   it is served plain, so nothing waits for the worker.

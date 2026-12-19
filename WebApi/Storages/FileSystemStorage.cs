@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Threading;
 using System.IO.Pipelines;
@@ -51,7 +52,104 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         _diskGate = new SemaphoreSlim(maxIo, maxIo);
     }
 
-    public void Dispose() => _diskGate.Dispose();
+    public void Dispose()
+    {
+        _diskGate.Dispose();
+        _noCompletions.Dispose();
+    }
+
+    // Completions running on this instance. Background compression waits while there are any.
+    private readonly Lock _completionsLock = new();
+    private readonly ManualResetEventSlim _noCompletions = new(initialState: true, spinCount: 0);
+    private int _completions;
+
+    /// <summary>Marks an upload as completing until disposed, so background compression yields to it.</summary>
+    public IDisposable BeginCompletion()
+    {
+        lock (_completionsLock)
+        {
+            if (++_completions == 1)
+                _noCompletions.Reset();
+        }
+
+        return new Completion(this);
+    }
+
+    private sealed class Completion(FileSystemStorage owner) : IDisposable
+    {
+        private FileSystemStorage? _owner = owner;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is not { } storage)
+                return;
+            lock (storage._completionsLock)
+            {
+                if (--storage._completions == 0)
+                    storage._noCompletions.Set();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Pause point of one background compression, called between blocks on its own thread. It owns the
+    /// disk slot and gives it up while waiting: with MaxConcurrentDiskIo = 1 the completion needs that slot.
+    /// </summary>
+    private sealed class CompressionPause(FileSystemStorage storage, CancellationToken ct) : IDisposable
+    {
+        private TimeSpan _left = TimeSpan.FromSeconds(Math.Max(0, storage._options.Compression.MaxPauseSeconds));
+        private bool _holdsSlot;
+
+        public void AcquireSlot()
+        {
+            storage._diskGate.Wait(ct);
+            _holdsSlot = true;
+        }
+
+        public void WaitForCompletions()
+        {
+            ct.ThrowIfCancellationRequested();
+            while (_left > TimeSpan.Zero && !storage._noCompletions.IsSet)
+            {
+                ReleaseSlot();
+                var start = Stopwatch.GetTimestamp();
+                storage._noCompletions.Wait(_left, ct);
+                _left -= Stopwatch.GetElapsedTime(start);
+                AcquireSlot();
+            }
+        }
+
+        private void ReleaseSlot()
+        {
+            if (!_holdsSlot)
+                return;
+            _holdsSlot = false;
+            storage._diskGate.Release();
+        }
+
+        public void Dispose() => ReleaseSlot();
+    }
+
+    /// <summary>Read-only view of a file that offers a pause before every read.</summary>
+    private sealed class PausingReadStream(Stream inner, CompressionPause pause) : Stream
+    {
+        public override int Read(Span<byte> buffer)
+        {
+            pause.WaitForCompletions();
+            return inner.Read(buffer);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override bool CanRead => true;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     private string SessionTempDir(Guid uploadId) =>
         Path.Combine(_options.TempPath, uploadId.ToString("N"));
@@ -616,11 +714,13 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
             return null;
 
         var pending = target + ".pending";
-        await _diskGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await Task.Run(() =>
+            // A dedicated thread: this is long synchronous work, and on one core the pool starts with one thread.
+            await Task.Factory.StartNew(() =>
             {
+                using var pause = new CompressionPause(this, ct);
+                pause.AcquireSlot();
                 using (var input = new FileStream(source, FileMode.Open, FileAccess.Read,
                            FileShare.Read | FileShare.Delete, bufferSize: 0, FileOptions.SequentialScan))
                 using (var output = new FileStream(pending, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -628,11 +728,9 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                 {
                     if (input.Length != expectedSize)
                         throw new InvalidDataException($"Stored file {name} has {input.Length} bytes, expected {expectedSize}.");
-                    CmpzWriter.Compress(input, output, CmpzOptionsFor(expectedSize));
+                    CmpzWriter.Compress(new PausingReadStream(input, pause), output, CmpzOptionsFor(expectedSize));
                     output.Flush(flushToDisk: true);
                 }
-
-                ct.ThrowIfCancellationRequested();
 
                 // Decode everything once more: only a verified container replaces the original.
                 using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -640,7 +738,7 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                            bufferSize: 0, FileOptions.SequentialScan))
                 using (var sink = new HashingSink(sha))
                 {
-                    var decoded = CmpzReader.Decompress(check, sink, ReadLimits);
+                    var decoded = CmpzReader.Decompress(new PausingReadStream(check, pause), sink, ReadLimits);
                     if (decoded != expectedSize)
                         throw new InvalidDataException($"Verification of {targetName} decoded {decoded} bytes, expected {expectedSize}.");
                 }
@@ -649,7 +747,7 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
                 if (!string.IsNullOrEmpty(expectedSha256) &&
                     !string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Verification of {targetName}: SHA-256 {actual} != stored {expectedSha256}.");
-            }, ct).ConfigureAwait(false);
+            }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
 
             File.Move(pending, target, overwrite: true);
             return targetName;
@@ -658,7 +756,6 @@ public sealed class FileSystemStorage : IFileStorage, IDisposable
         {
             if (File.Exists(pending))
                 File.Delete(pending);
-            _diskGate.Release();
         }
     }
 

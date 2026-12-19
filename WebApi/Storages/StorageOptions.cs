@@ -125,6 +125,12 @@ public class StorageCompressionOptions
     /// </summary>
     public int SupersededGraceSeconds { get; set; } = 120;
 
+    /// <summary>
+    /// Background compression waits while an upload is being completed, at most this long per file
+    /// (so steady completions delay compression but cannot stop it). 0 = never wait.
+    /// </summary>
+    public int MaxPauseSeconds { get; set; } = 30;
+
     /// <summary>"auto" (skip JPEG/ZIP/video and random data, DEFLATE the rest) or a codec name.</summary>
     public string Codec { get; set; } = "auto";
 

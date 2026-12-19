@@ -31,6 +31,7 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
     "SweepIntervalSeconds": 10,
     "BatchSize": 16,
     "SupersededGraceSeconds": 120,
+    "MaxPauseSeconds": 30,
     "Codec": "auto",
     "Level": 1,
     "LargeFileThresholdBytes": 268435456,
@@ -60,6 +61,7 @@ SQLite تنها دیتابیس متادیتا است. Redis در [راهنمای
 | `Compression.Background` | `true` (default): the in-process `CompressionBackgroundService` compresses stored files after completion (and older plain files). `false`: compress during the merge in the complete job. |
 | `Compression.SweepIntervalSeconds` / `BatchSize` | How often the worker looks for plain files, and how many it compresses per pass. |
 | `Compression.SupersededGraceSeconds` | Delay before a replaced plain file is deleted, so in-flight downloads keep working. |
+| `Compression.MaxPauseSeconds` | Background compression waits while an upload is completing on this instance, at most this long per file. `0` = never wait. |
 | `Compression.Codec` | `auto` (skips JPEG/PNG/ZIP/MP4/… and random data, DEFLATE for the rest) or a codec name (`deflate`, `lzss`, `huffman`, `rle`, `stored`). |
 | `Compression.Level` / `LargeFileLevel` / `LargeFileThresholdBytes` | 1 fastest … 9 smallest. Uploads above the threshold use `LargeFileLevel` so multi-GB files do not hold a core for minutes. |
 | `Compression.BlockSizeBytes` | Unit of random access for Range (4 KiB … 64 MiB). A range read decodes only the blocks it touches. |
