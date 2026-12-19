@@ -1,6 +1,6 @@
 # حافظه فنی File Uploader
 
-مبنای این نقشه working tree بررسی‌شده در ۲۰۲۶-۱۲-۰۵ است. گراف موجود commit پایه `56daa52` را گزارش می‌کند. مسیرهای تغییرکرده را از سورس فعلی بخوانید. روال توسعه در [agent.md](agent.md) است.
+مبنای این نقشه working tree بررسی‌شده در ۲۰۲۶-۱۲-۰۵ است. گراف موجود commit پایه `9c72ddd` (به‌همراه پاک‌سازی فایل‌های بی‌استفاده پس از آن) را گزارش می‌کند. مسیرهای تغییرکرده را از سورس فعلی بخوانید. روال توسعه در [agent.md](agent.md) است.
 
 ## جریان‌های اجرایی
 
@@ -15,7 +15,7 @@
 
 ## رد روابط Graphify
 
-پیمایش [graph.json](graphify-out/graph.json) با NetworkX انجام شد. گراف ۲٬۹۷۵ گره و ۴٬۷۰۱ یال دارد. CLI روی PATH نبود. شماره خطوط زیر از `source_location` گراف‌اند و ممکن است با تغییرات محلی جابه‌جا شده باشند.
+پیمایش [graph.json](graphify-out/graph.json) با NetworkX انجام شد. گراف ۳٬۸۷۷ گره و ۷٬۳۴۰ یال دارد. CLI روی PATH نیست؛ با `python -m graphify update .` به‌روز می‌شود. شماره خطوط زیر از `source_location` گراف‌اند و ممکن است با تغییرات محلی جابه‌جا شده باشند.
 
 | مبدأ | رابطه و مقصد | شاهد گراف |
 | --- | --- | --- |
@@ -100,10 +100,8 @@
 
 | فایل | مسئولیت |
 | --- | --- |
-| `WebApi/Events/IUploadEventBus.cs` | قرارداد صف انتشار و خواندن envelope. |
 | `WebApi/Events/ChannelUploadEventBus.cs` | صف محدود درون‌پردازه‌ای برای ارسال رویداد به dispatcher. |
 | `WebApi/Events/ChannelUploadEventPublisher.cs` | publisher ثبت‌شده در DI برای صف‌کردن رخدادها. |
-| `WebApi/Events/CompositeUploadEventPublisher.cs` | publisher ترکیبی برای فراخوانی چند پیاده‌سازی انتشار. |
 | `WebApi/Events/LoggingUploadEventPublisher.cs` | پیاده‌سازی publisher مبتنی بر لاگ. |
 | `WebApi/Events/UploadEventDispatcherService.cs` | مصرف envelope و فراخوانی handlerهای ثبت‌شده. |
 | `WebApi/Events/UploadEventEnvelope.cs` | قالب مشترک انتقال داده و نوع رویداد. |
@@ -139,9 +137,7 @@
 | `WebApp/Pages/_ViewStart.cshtml` | انتخاب layout پیش‌فرض صفحات. |
 | `WebApp/Pages/Shared/_Layout.cshtml` | پوسته مشترک، navigation و بارگذاری منابع. |
 | `WebApp/Pages/Shared/_Layout.cshtml.css` | سبک ایزوله layout. |
-| `WebApp/Pages/Shared/_ValidationScriptsPartial.cshtml` | بارگذاری اسکریپت‌های اعتبارسنجی فرم. |
 | `WebApp/wwwroot/css/site.css` | سبک عمومی صفحات. |
-| `WebApp/wwwroot/js/site.js` | ورودی جاوااسکریپت عمومی قالب. |
 | `WebApp/wwwroot/js/upload.js` | chunk‌بندی، ارسال موازی، پیشرفت، retry، fingerprint، SHA-256، pause/resume و polling. |
 | `WebApp/wwwroot/favicon.ico` | آیکن تب مرورگر. |
 
@@ -156,7 +152,6 @@
 | `docker-compose.multi.yml` | آزمایش چند API با زیرساخت و ذخیره‌سازی مشترک. |
 | `.github/workflows/proofs.yml` | اجرای بررسی‌های خودکار پروژه در GitHub Actions. |
 | `.gitignore` | قواعد خروج فایل‌های محلی و تولیدی از tracking. |
-| `.vscode/settings.json` | تنظیم‌های workspace در VS Code. |
 | `.codex/hooks.json` | تعریف hookهای Codex در این workspace. |
 | `skills-lock.json` | ثبت منابع و نسخه نصب مهارت‌ها. |
 | `tests/WebApi.Tests/WebApi.Tests.csproj` | پروژه xUnit و وابستگی به API. |
@@ -181,4 +176,4 @@
 | `agent.md` | روال توسعه، انتخاب مهارت و اعتبارسنجی تغییر. |
 | `memory.md` | نقشه مسئولیت فایل‌ها و شواهد روابط ماژول‌ها. |
 
-فایل‌های کتابخانه‌ای در `WebApp/wwwroot/lib/` نسخه‌های توزیع، مجوز و source map وابستگی‌های UI هستند. `WebApi/.DS_Store` metadata سیستم‌عامل است. `.agents/skills/` دستورالعمل‌ها و منابع مهارت‌ها را نگه می‌دارد. `.codex/skills/graphify/` راهنمای پیمایش، استخراج، به‌روزرسانی و export گراف را نگه می‌دارد. `graphify-out/` شامل گراف JSON، نمای HTML، گزارش، manifest، برچسب‌ها و cache تولیدشده است. پوشه‌های `.git`، `bin` و `obj` داده Git و خروجی build هستند.
+پوشه `WebApp/wwwroot/lib/` فقط نسخه‌های min بوت‌استرپ و مجوز آن را دارد. `.agents/skills/` دستورالعمل‌ها و منابع مهارت‌ها را نگه می‌دارد. `.codex/skills/graphify/` راهنمای پیمایش، استخراج، به‌روزرسانی و export گراف را نگه می‌دارد. `graphify-out/` شامل گراف JSON، نمای HTML، گزارش، manifest، برچسب‌ها و cache تولیدشده است. پوشه‌های `.git`، `bin` و `obj` داده Git و خروجی build هستند.

@@ -66,11 +66,8 @@ n is 9-33: p95 and above are effectively the maximum. Polling adds up to 50 ms. 
 
 ## Results that must not be used
 
-| File in `perf/results` | Why |
-|---|---|
-| `baseline.jsonl`, `probe.jsonl` | 5 s warm-up: measured JIT compilation; memory maxima may be doubled |
-| `baseline-warm.jsonl` | Spans several commits, some with uncommitted edits |
-| `complete` rows of `baseline-088b9ae.jsonl`, `ab-no-compression.jsonl`, `ab-no-dedup.jsonl` | Every file had the same bytes, so dedup skipped the real work |
+The `complete` rows of `baseline-088b9ae.jsonl`: every file had the same bytes, so dedup skipped the real work.
+Five more invalid result files were deleted from `perf/results`; they remain in git history before this cleanup.
 
 Fixed in the tools since: a sleep that could send requests late, identical file content, and counter samples sharing a timestamp being summed (a 157 MiB working set was reported as 313 MiB).
 
