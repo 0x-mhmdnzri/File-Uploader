@@ -97,7 +97,9 @@ try
     builder.Services.AddScoped<IUploadRepository, EfUploadRepository>();
     connectionString = ResolveSqliteConnectionString(connectionString, builder.Environment.ContentRootPath);
     var migrationsAssembly = typeof(AppDbContext).Assembly.FullName;
-    builder.Services.AddDbContext<AppDbContext>(options =>
+    // Pooled: a status lookup with a new context allocated about 4x as much (83 vs 20 KB).
+    // AppDbContext must therefore hold no per-request state.
+    builder.Services.AddDbContextPool<AppDbContext>(options =>
     {
         // Reads dominate (status, CAS pre-checks); tracking only needed on explicit Update paths.
         options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
