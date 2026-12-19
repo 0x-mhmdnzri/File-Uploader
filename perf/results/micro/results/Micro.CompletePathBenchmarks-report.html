@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8' />
+<title>Micro.CompletePathBenchmarks-20261218-174105</title>
+
+<style type="text/css">
+	table { border-collapse: collapse; display: block; width: 100%; overflow: auto; }
+	td, th { padding: 6px 13px; border: 1px solid #ddd; text-align: right; }
+	tr { background-color: #fff; border-top: 1px solid #ccc; }
+	tr:nth-child(even) { background: #f8f8f8; }
+</style>
+</head>
+<body>
+<pre><code>
+BenchmarkDotNet v0.15.2, Windows 11 (10.0.26100.3476/24H2/2024Update/HudsonValley) (VMware)
+Unknown processor
+.NET SDK 10.0.404
+  [Host]     : .NET 10.0.15 (10.0.1526.53008), X64 RyuJIT AVX
+  Job-JQQZPE : .NET 10.0.15 (10.0.1526.53008), X64 RyuJIT AVX
+</code></pre>
+<pre><code>IterationCount=6  RunStrategy=Monitoring  WarmupCount=1  
+</code></pre>
+
+<table>
+<thead><tr><th>Method                       </th><th>Data</th><th>Mean </th><th>Error</th><th>StdDev</th><th>Gen0</th><th>Allocated</th>
+</tr>
+</thead><tbody><tr><td>&#39;1. signatures SHA-256 + XXH128&#39;</td><td>random</td><td>461.16 ms</td><td>149.87 ms</td><td>53.445 ms</td><td>-</td><td>1 KB</td>
+</tr><tr><td>&#39;2. CmpzWriter.Compress (auto, L6)&#39;</td><td>random</td><td>114.99 ms</td><td>55.12 ms</td><td>19.656 ms</td><td>-</td><td>1.97 KB</td>
+</tr><tr><td>&#39;3. verify: Decompress + SHA-256&#39;</td><td>random</td><td>496.47 ms</td><td>149.41 ms</td><td>53.279 ms</td><td>-</td><td>2.12 KB</td>
+</tr><tr><td>&#39;3a. Decompress only&#39;</td><td>random</td><td>36.39 ms</td><td>11.48 ms</td><td>4.095 ms</td><td>-</td><td>1.73 KB</td>
+</tr><tr><td>&#39;1. signatures SHA-256 + XXH128&#39;</td><td>text</td><td>407.24 ms</td><td>32.45 ms</td><td>11.573 ms</td><td>-</td><td>1 KB</td>
+</tr><tr><td>&#39;2. CmpzWriter.Compress (auto, L6)&#39;</td><td>text</td><td>8,250.66 ms</td><td>1,169.42 ms</td><td>417.027 ms</td><td>4000.0000</td><td>90980.98 KB</td>
+</tr><tr><td>&#39;3. verify: Decompress + SHA-256&#39;</td><td>text</td><td>1,038.09 ms</td><td>290.15 ms</td><td>103.470 ms</td><td>-</td><td>30779.16 KB</td>
+</tr><tr><td>&#39;3a. Decompress only&#39;</td><td>text</td><td>670.56 ms</td><td>279.16 ms</td><td>99.552 ms</td><td>-</td><td>30766.73 KB</td>
+</tr></tbody></table>
+</body>
+</html>

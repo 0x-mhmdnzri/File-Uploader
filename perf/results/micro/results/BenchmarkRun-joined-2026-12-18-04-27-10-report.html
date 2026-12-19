@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8' />
+<title>BenchmarkRun-joined-2026-12-18-04-27-10</title>
+
+<style type="text/css">
+	table { border-collapse: collapse; display: block; width: 100%; overflow: auto; }
+	td, th { padding: 6px 13px; border: 1px solid #ddd; text-align: right; }
+	tr { background-color: #fff; border-top: 1px solid #ccc; }
+	tr:nth-child(even) { background: #f8f8f8; }
+</style>
+</head>
+<body>
+<pre><code>
+BenchmarkDotNet v0.15.2, Windows 11 (10.0.26100.3476/24H2/2024Update/HudsonValley) (VMware)
+Unknown processor
+.NET SDK 10.0.404
+  [Host]     : .NET 10.0.15 (10.0.1526.53008), X64 RyuJIT AVX
+  Job-KUPKIY : .NET 10.0.15 (10.0.1526.53008), X64 RyuJIT AVX
+  DefaultJob : .NET 10.0.15 (10.0.1526.53008), X64 RyuJIT AVX
+</code></pre>
+<pre><code></code></pre>
+
+<table>
+<thead><tr><th>Type        </th><th>Method                                   </th><th>Job </th><th>IterationCount</th><th>RunStrategy</th><th>WarmupCount</th><th>Registration</th><th>Mean  </th><th>Error </th><th>StdDev</th><th>Median</th><th>Ratio</th><th>RatioSD</th><th>Gen0</th><th>Allocated</th><th>Alloc Ratio</th>
+</tr>
+</thead><tbody><tr><td>HashBenchmarks</td><td>&#39;SHA-256 32 MiB&#39;</td><td>Job-KUPKIY</td><td>8</td><td>Throughput</td><td>2</td><td>?</td><td>254,245.1 &mu;s</td><td>71,906.29 &mu;s</td><td>37,608.38 &mu;s</td><td>245,694.9 &mu;s</td><td>1.02</td><td>0.20</td><td>-</td><td>80 B</td><td>1.00</td>
+</tr><tr><td>HashBenchmarks</td><td>&#39;CRC32 32 MiB (System.IO.Hashing)&#39;</td><td>Job-KUPKIY</td><td>8</td><td>Throughput</td><td>2</td><td>?</td><td>22,198.7 &mu;s</td><td>7,837.38 &mu;s</td><td>4,099.10 &mu;s</td><td>22,745.3 &mu;s</td><td>0.09</td><td>0.02</td><td>-</td><td>-</td><td>0.00</td>
+</tr><tr><td>HashBenchmarks</td><td>&#39;XxHash3 32 MiB (System.IO.Hashing)&#39;</td><td>Job-KUPKIY</td><td>8</td><td>Throughput</td><td>2</td><td>?</td><td>5,821.8 &mu;s</td><td>1,001.77 &mu;s</td><td>523.95 &mu;s</td><td>5,703.6 &mu;s</td><td>0.02</td><td>0.00</td><td>-</td><td>-</td><td>0.00</td>
+</tr><tr><td>DbAccessBenchmarks</td><td>&#39;scope + GetHeadAsync (HEAD/GET status)&#39;</td><td>DefaultJob</td><td>Default</td><td>Default</td><td>Default</td><td>Pool</td><td>281.0 &mu;s</td><td>18.14 &mu;s</td><td>52.35 &mu;s</td><td>270.6 &mu;s</td><td>?</td><td>?</td><td>0.9766</td><td>20384 B</td><td>?</td>
+</tr><tr><td>DbAccessBenchmarks</td><td>&#39;scope + GetAsync (chunk / complete pre-check)&#39;</td><td>DefaultJob</td><td>Default</td><td>Default</td><td>Default</td><td>Pool</td><td>302.2 &mu;s</td><td>23.88 &mu;s</td><td>68.90 &mu;s</td><td>281.8 &mu;s</td><td>?</td><td>?</td><td>0.9766</td><td>15640 B</td><td>?</td>
+</tr><tr><td>DbAccessBenchmarks</td><td>&#39;scope + GetHeadAsync (HEAD/GET status)&#39;</td><td>DefaultJob</td><td>Default</td><td>Default</td><td>Default</td><td>Scoped</td><td>676.9 &mu;s</td><td>55.96 &mu;s</td><td>159.66 &mu;s</td><td>658.8 &mu;s</td><td>?</td><td>?</td><td>7.8125</td><td>82948 B</td><td>?</td>
+</tr><tr><td>DbAccessBenchmarks</td><td>&#39;scope + GetAsync (chunk / complete pre-check)&#39;</td><td>DefaultJob</td><td>Default</td><td>Default</td><td>Default</td><td>Scoped</td><td>655.8 &mu;s</td><td>59.27 &mu;s</td><td>172.90 &mu;s</td><td>629.5 &mu;s</td><td>?</td><td>?</td><td>5.8594</td><td>77997 B</td><td>?</td>
+</tr></tbody></table>
+</body>
+</html>
