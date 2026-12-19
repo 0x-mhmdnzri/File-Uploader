@@ -1,6 +1,6 @@
 # Results (Phases 3 to 5)
 
-Four fixes are applied on top of `088b9ae`, one commit each. ReadyToRun was measured but not applied.
+Five fixes are applied on top of `088b9ae`, one commit each. ReadyToRun was measured but not applied.
 Setup and baseline are in [BASELINE.md](BASELINE.md); the reasoning behind each fix is in [FINDINGS.md](FINDINGS.md).
 
 | # | Fix | Commit | Confirmed effect | Cost |
@@ -9,6 +9,7 @@ Setup and baseline are in [BASELINE.md](BASELINE.md); the reasoning behind each 
 | 2 | Sequential merge instead of a mapped file | `57f183a` | Peak working set about 65-70 MiB lower | None seen at 64 MiB; larger files not tested |
 | 3 | `AddDbContextPool` | `ef49b92` | Allocation down 71% on status requests | `AppDbContext` must hold no per-request state |
 | 4 | Compression yields to completions | `9022314` | Slowest completions more than halved | Files are compressed slightly later |
+| 5 | Recovery loop reuses the queued job | `500abb9` | No second hash of the parts (shown by a test, not by load) | None known |
 
 **Only fix 4 improves tail latency.** It is shown for p95 and max; 33 samples per run are too few for a separate p99. For fixes 1 to 3 no tail improvement is proven.
 
@@ -89,6 +90,13 @@ Unique 64 MiB random files, 0.12/s.
 - Only completions on the same instance are seen. Chunk uploads do not pause compression.
 - Three new tests cover the pause with a single disk slot, the cap, and cancellation.
 
+## Fix 5: recovery loop reuses the queued job
+
+In 2 of 234 measured uploads the 5 s recovery loop took an upload whose job was still queued and hashed its parts again, 1.2-1.4 s extra each time. It now uses the queued job and its signatures.
+
+- This is too rare to confirm with the load tests, so no before/after latency is claimed. A test checks that the queued signatures are used, and another that an upload whose job was lost in a crash is still hashed and completed.
+- Queued uploads are not skipped. The queue has one reader, and the loop lets a small upload finish while a long merge runs.
+
 ## Runtime tuning: ReadyToRun (not applied)
 
 Built outside the repository from `ef49b92` for `win-x64`.
@@ -109,17 +117,16 @@ Built outside the repository from `ef49b92` for `win-x64`.
 
 ## Tests
 
-| Suite | Before the fixes | After fixes 2 and 3 | After fix 4 |
-|---|---|---|---|
-| WebApi | 41 / 41 | 45 / 45 | 48 / 48 (7 new in total) |
-| Compressor | 814 / 814 | 814 / 814 | 814 / 814 |
+| Suite | Before the fixes | After fixes 2 and 3 | After fix 4 | After fix 5 |
+|---|---|---|---|---|
+| WebApi | 41 / 41 | 45 / 45 | 48 / 48 | 51 / 51 (10 new in total) |
+| Compressor | 814 / 814 | 814 / 814 | 814 / 814 | 814 / 814 |
 
 Both suites also passed after fix 1. The WebApi suite passed separately on fix 2 alone; the Compressor suite ran once for fixes 2 and 3, which do not touch that library.
 
 ## Still open
 
 - **Second SHA-256 (finding 4):** kept. It costs about 0.46 s of CPU per unique 64 MiB file, but it is the only check of the stored content against the original hash after the merge. Comparing with the merged file byte by byte would be cheaper and would miss merge errors.
-- **Recovery loop re-hashes some uploads:** in 2 of 234 measured uploads the 5 s recovery loop took the job before the queue did, and hashed the parts again (1.2-1.4 s extra).
 - **Not measured:** Docker and Linux, mixed workloads, real user files, all fixes combined on every scenario.
 
 ## Why some completions were slow (finding 7)
